@@ -1,46 +1,44 @@
-# GDMC Stage 2 — Road and Path Placement
+# GDMC Stage 2 — Terrain-Aware Streets
 
-Stage 2 finds flat, dry areas and connects them with roads that follow the terrain. It joins the areas with terrain-aware A* routes, grows side streets that serve at least two new plots, and adds local links where they shorten an existing walk. Narrow footpaths connect walkable stretches of the riverbank. The idea of connecting several buildable areas comes from [Slothlab’s GDMC 2025 entry](https://github.com/yawgmoth/GDMC25).
+Stage 2 plans main roads, collector streets, local streets, and footpaths from a Minecraft terrain map. It connects several buildable areas, an approach inspired by [Slothlab’s GDMC 2025 entry](https://github.com/yawgmoth/GDMC25).
 
-## Run the included example
+![Street layouts generated on flat plains and hilly riverside terrain](examples/stage2_city_layouts.png)
 
-Run this from the repository folder with Python 3. The planner uses the Python standard library.
+## Run the examples
+
+Run these commands from the repository folder with Python 3. The planner uses the Python standard library.
 
 ```bash
+python gdmc_stage2.py --demo flat --output layout_flat.json
 python gdmc_stage2.py examples/stage2_seed42_terrain.json --output layout.json
 ```
 
-The included 88 × 64 terrain produces **4 road and path segments and 9 plots**. You can also use the built-in sample with `python gdmc_stage2.py --demo --output layout.json`.
+The built-in 160 × 128 flat map produces **24 enclosed city blocks and 171 reachable plots**. The included 88 × 64 winding-river map produces **3 road and path segments and 7 reachable plots**. The shorter `--demo` command selects the built-in river map.
+
+## How terrain changes the layout
+
+- **Flat land** supports 18 × 16-block spacing between opposing street centerlines. Main roads widen to five blocks where the ground supports the full footprint. Collectors connect the local grid to main roads. Local streets provide access to plots.
+- **Slopes and woodland** influence the routes. A* charges extra for changes in elevation, sharp turns, and wooded biomes. Continuous dry terraces can support a grid. Narrow or uneven areas receive individual streets and shorter links.
+- **River edges** remain available for narrow footpaths. The planner keeps plots off the immediate bank and gives streets a higher cost near water. With `--bridge`, it can add a three-block-wide crossing up to 14 water blocks long between level landings when the far bank has room for at least two new plots.
+
+These rules are Minecraft adaptations of street hierarchy, connected-block, and hillside design guidance. [FHWA road hierarchy](https://www.fhwa.dot.gov/policy/23cpr/chap1.cfm) · [Auckland Transport street design guide](https://at.govt.nz/media/1989354/urban-street-and-road-design-guide-1-1-2022.pdf#page=25) · [City of Hayward hillside design guidelines](https://www.hayward-ca.gov/sites/default/files/COH%20Hillside%20Design%20Urban-Wildland%20Interface%20Guidelines.pdf#page=7)
 
 ## Run the 256 × 256 map on macOS
 
-Save `terrain_256.json` to your Desktop and run this from the latest extracted repository folder.
+Run this command from the repository folder with `terrain_256.json` on your Desktop.
 
 ```bash
-python gdmc_stage2.py ~/Desktop/terrain_256.json --output ~/Desktop/layout_256.json
+python gdmc_stage2.py ~/Desktop/terrain_256.json --bridge --output ~/Desktop/layout_256_city.json
 ```
 
-On that map, the planner connects **3 buildable areas** and produces **22 road and path segments and 65 reachable plots**. Four of the street segments create local shortcuts. This layout develops one bank of the river.
-
-![Generated Stage 2 layout on the 256 × 256 map](examples/stage2_256_preview.png)
-
-## Plan a river crossing
-
-Add `--bridge` to look for one straight, three-block-wide crossing between usable banks. The pilot allows up to 14 water blocks in the span. It requires level landings, a walkable connection to the existing street network, and room for at least two new roadside plots on the far bank.
-
-```bash
-python gdmc_stage2.py ~/Desktop/terrain_256.json --bridge --output ~/Desktop/layout_256_bridge.json
-```
-
-On the 256 × 256 test terrain, the planner spans 10 water blocks and connects 9 plots on the far bank. The resulting network has 26 road and path segments and 77 reachable plots in total.
-
-![Stage 2 output with a bridge to an area on the other bank](examples/stage2_256_bridge.png)
+The bridge layout has **10 enclosed city blocks and 130 reachable plots**. Running the same map in land mode produces **3 enclosed city blocks and 64 reachable plots**. [Bridge layout](examples/stage2_256_bridge.png) · [Land layout](examples/stage2_256_preview.png)
 
 ## Data format
 
 - **Input** includes `heightmap[z][x]`, `biome_map[z][x]`, and an optional `water_mask[z][x]`.
-- **`roads`** records each segment’s type, width, and centerline. The road types are `main_street`, `side_street`, `local_link`, and `waterfront_path`. When a crossing is selected, a `bridge` segment also includes `deck_y` using the input heightmap’s vertical coordinate convention and `water_span` with the number of water cells under the centerline.
-- **`plots`** records plot polygons and walkable entrances for Stage 3. The right and bottom polygon edges are exclusive.
-- **`destinations`** records the network entrance, the selected junctions as `district_1`, `district_2`, and so on, plus available farm and shoreline access points.
+- **`roads`** records the segment type, width, and centerline. Types are `main_street`, `collector_street`, `side_street`, `local_link`, `waterfront_path`, and `bridge`.
+- **`city_blocks`** records the four street centerline corners of each completed rectangle.
+- **`plots`** records plot polygons and reachable entrances for Stage 3. The right and bottom plot edges are exclusive.
+- **`destinations`** records the network entrance, selected junctions, and available map exit, farm, and shoreline access points.
 
-Output coordinates use `[x, z]` relative to the input grid.
+Output coordinates use `[x, z]` relative to the input grid. A bridge additionally records `deck_y` in the input heightmap’s vertical convention and `water_span` for the number of water cells under its centerline.
