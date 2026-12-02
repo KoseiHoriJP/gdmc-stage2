@@ -718,6 +718,8 @@ def main():
         terrain["heightmap"], terrain["biome_map"], terrain.get("water_mask"),
         allow_bridge=args.bridge,
     )
+    if "origin_xz" in terrain:
+        layout["origin_xz"] = terrain["origin_xz"]
     args.output.write_text(json.dumps(layout, indent=2) + "\n")
     print(f"Generated {len(layout['roads'])} roads and {len(layout['plots'])} plots.")
 
