@@ -2,6 +2,7 @@
 
 Run: python gdmc_stage2.py --demo --output layout.json
 Or:  python gdmc_stage2.py terrain.json --output layout.json
+Use --bridge to allow one crossing where both banks support a road.
 
 Input JSON contains heightmap[z][x], biome_map[z][x], and optionally
 water_mask[z][x]. Supply the mask for accurate shorelines because a river
@@ -19,6 +20,7 @@ from pathlib import Path
 
 DIRECTIONS = ((1, 0), (-1, 0), (0, 1), (0, -1))
 ROAD_WIDTH = 3
+MAX_BRIDGE_SPAN = 14
 WATER_BIOMES = {
     "river", "frozen_river", "ocean", "deep_ocean", "warm_ocean",
     "lukewarm_ocean", "cold_ocean", "frozen_ocean", "deep_cold_ocean",
@@ -173,7 +175,33 @@ def connect_buildable_areas(entrance, centers, corridor, height):
             yield path
 
 
-def plan_layout(heightmap, biome_map, water_mask=None):
+def bridge_options(shore, land, water, corridor, road_cells, height):
+    """Find straight, level deck footprints joining separate road corridors."""
+    for x, z in sorted(shore):
+        for dx, dz in DIRECTIONS:
+            start = (x - dx, z - dz)
+            if start not in corridor or (x + dx, z + dz) not in water:
+                continue
+
+            span = 1
+            while (span <= MAX_BRIDGE_SPAN
+                   and (x + (span + 1) * dx, z + (span + 1) * dz) in water):
+                span += 1
+            if span > MAX_BRIDGE_SPAN:
+                continue
+
+            end = (x + (span + 2) * dx, z + (span + 2) * dz)
+            if end in corridor or end not in road_cells:
+                continue
+            path = [(x + i * dx, z + i * dz) for i in range(-1, span + 3)]
+            deck_y = height(start)
+            cells = set().union(*(footprint(point, ROAD_WIDTH) for point in path))
+            if all((point in land and height(point) == deck_y)
+                   or (point in water and height(point) < deck_y) for point in cells):
+                yield path, cells, deck_y, span
+
+
+def plan_layout(heightmap, biome_map, water_mask=None, *, allow_bridge=False):
     """Return road segments, buildable plots, and selected road destinations."""
     if not heightmap or not heightmap[0]:
         raise ValueError("The heightmap must be a nonempty grid.")
@@ -199,8 +227,12 @@ def plan_layout(heightmap, biome_map, water_mask=None):
 
     roads, plots = [], []
     occupied_roads, occupied_plots = set(), set()
+    bridge_deck = {}
     destinations = {}
     result = {"roads": roads, "plots": plots, "destinations": destinations}
+
+    def road_height(point):
+        return bridge_deck.get(point, height(point))
 
     # A road needs a dry, walkable footprint around every centerline cell.
     road_cells = set()
@@ -235,8 +267,8 @@ def plan_layout(heightmap, biome_map, water_mask=None):
     if entry is None:
         return result
 
-    def add_road(kind, path, width):
-        roads.append({"type": kind, "width": width, "centerline": path})
+    def add_road(kind, path, width, **details):
+        roads.append({"type": kind, "width": width, "centerline": path, **details})
         for point in path:
             occupied_roads.update(footprint(point, width))
 
@@ -246,8 +278,6 @@ def plan_layout(heightmap, biome_map, water_mask=None):
     entrance = min((p for p in neighbors(entry) if p in occupied_roads and distance_to_edge(p) == 0),
                    default=entry)
     destinations["town_entrance"] = entrance
-    for number, center in enumerate(centers, start=1):
-        destinations[f"district_{number}"] = center
 
     def plot_candidate(road_cell, direction, frontage, depth, reserved=()):
         dx, dz = direction
@@ -297,8 +327,9 @@ def plan_layout(heightmap, biome_map, water_mask=None):
         path, _ = route(start, end, allowed, height)
         return path
 
-    def branch_plots(path):
+    def branch_plots(path, extra_reserved=()):
         reserved = set().union(*(footprint(p, ROAD_WIDTH) for p in path))
+        reserved.update(extra_reserved)
         sites = []
         # Keep the end of each branch free for a possible street connection.
         for point in path[3:-2]:
@@ -312,9 +343,67 @@ def plan_layout(heightmap, biome_map, water_mask=None):
                         sites.append((candidate, access))
         return sites
 
+    if allow_bridge and shore:
+        street_centers = {p for road in roads for p in road["centerline"]}
+
+        def nearby_street(point):
+            return min(street_centers, key=lambda p: (distance(point, p), p))
+
+        def crossing_cost(option):
+            path, _, _, span = option
+            return 2 * span + distance(path[0], nearby_street(path[0]))
+
+        options = bridge_options(shore, land, water, corridor, road_cells, height)
+        # Try short crossings first, including the distance to the existing streets.
+        for deck_path, deck_cells, deck_y, span in sorted(options, key=crossing_cost):
+            start, end = deck_path[0], deck_path[-1]
+            approach, _ = route(start, nearby_street(start), corridor, height)
+            join = next(i for i, point in enumerate(approach) if point in street_centers)
+            if join > 48:
+                continue
+            approach = approach[:join + 1]
+
+            x, z = end
+            nearby_land = {
+                (i, j)
+                for i in range(x - 30, x + 31)
+                for j in range(z - 30, z + 31)
+                if (i, j) in road_cells and (i, j) not in corridor
+                and distance((i, j), end) <= 30
+            }
+            far_land = set(walk_distances(end, nearby_land, height))
+            if len(far_land) < 60:
+                continue
+            close_to_landing = {p for p in far_land if distance(p, end) < 10}
+            far_center = choose_buildable_areas(
+                far_land, edge | close_to_landing, cols, rows, shore_distance, height
+            )[0]
+            far_path, _ = route(end, far_center, far_land, height)
+            if len(far_path) > 49:
+                continue
+            reserved = deck_cells.union(*(footprint(p, ROAD_WIDTH) for p in approach))
+            sites = branch_plots(far_path, reserved)
+            if len(sites) < 2:
+                continue
+
+            if len(approach) > 1:
+                add_road("main_street", approach, ROAD_WIDTH)
+            add_road("bridge", deck_path, ROAD_WIDTH, deck_y=deck_y, water_span=span)
+            bridge_deck.update(dict.fromkeys(deck_cells, deck_y))
+            add_road("main_street", far_path, ROAD_WIDTH)
+            corridor.update(walk_distances(end, road_cells, height))
+            centers.append(far_center)
+            for candidate, access in sites[:2]:
+                add_plot("house", candidate, access)
+            break
+
+    for number, center in enumerate(centers, start=1):
+        destinations[f"district_{number}"] = center
+
     junctions = set(centers)
     for road in roads:
-        junctions.update(road["centerline"][4:-4:9])
+        if road["type"] == "main_street":
+            junctions.update(road["centerline"][4:-4:9])
 
     def distance_to_center(point):
         return min(distance(point, center) for center in centers)
@@ -353,7 +442,7 @@ def plan_layout(heightmap, biome_map, water_mask=None):
             continue
         path = local_route(a, b)
         if path and len(path) - 1 <= gap + 6:
-            comparable_walks = walk_distances(a, occupied_roads, height, len(path) + 6)
+            comparable_walks = walk_distances(a, occupied_roads, road_height, len(path) + 6)
             if b not in comparable_walks:
                 add_road("local_link", path, ROAD_WIDTH)
 
@@ -362,8 +451,9 @@ def plan_layout(heightmap, biome_map, water_mask=None):
     # Make dry approaches to the bank, then join compatible approaches along the water.
     if shore:
         footpath_land = land - occupied_plots
-        reachable_bank = shore & walk_distances(entrance, footpath_land, height).keys()
-        connected_roads = set(walk_distances(entrance, occupied_roads, height))
+        walking_area = footpath_land | bridge_deck.keys()
+        reachable_bank = shore & walk_distances(entrance, walking_area, road_height).keys()
+        connected_roads = set(walk_distances(entrance, occupied_roads, road_height))
         bank_accesses = []
         for center in centers:
             banks = sorted(
@@ -391,10 +481,11 @@ def plan_layout(heightmap, biome_map, water_mask=None):
         for a, b in sorted(combinations(bank_accesses, 2), key=lambda pair: (distance(*pair), pair)):
             path, _ = route(a, b, bank_strip, height)
             if path and len(path) - 1 <= 2 * distance(a, b):
-                if b not in walk_distances(a, occupied_roads, height, len(path) - 1):
+                if b not in walk_distances(a, occupied_roads, road_height, len(path) - 1):
                     add_road("waterfront_path", path, 1)
 
-    reachable = walk_distances(entrance, street_frontage, height)
+    reachable = {p: steps for p, steps in walk_distances(entrance, street_frontage, road_height).items()
+                 if p in land}
     for road_cell in sorted(reachable, key=lambda p: (reachable[p], p)):
         if distance_to_center(road_cell) < 9:
             continue
@@ -430,12 +521,16 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("terrain", nargs="?", type=Path)
     parser.add_argument("--demo", action="store_true")
+    parser.add_argument("--bridge", action="store_true", help="Plan a bridge if a suitable crossing exists.")
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     if args.demo == (args.terrain is not None):
         parser.error("Choose either a terrain JSON file or --demo.")
     terrain = demo_terrain() if args.demo else json.loads(args.terrain.read_text())
-    layout = plan_layout(terrain["heightmap"], terrain["biome_map"], terrain.get("water_mask"))
+    layout = plan_layout(
+        terrain["heightmap"], terrain["biome_map"], terrain.get("water_mask"),
+        allow_bridge=args.bridge,
+    )
     args.output.write_text(json.dumps(layout, indent=2) + "\n")
     print(f"Generated {len(layout['roads'])} roads and {len(layout['plots'])} plots.")
 

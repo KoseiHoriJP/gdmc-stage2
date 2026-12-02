@@ -24,10 +24,22 @@ On that map, the planner connects **3 buildable areas** and produces **22 road a
 
 ![Generated Stage 2 layout on the 256 × 256 map](examples/stage2_256_preview.png)
 
+## Plan a river crossing
+
+Add `--bridge` to look for one straight, three-block-wide crossing between usable banks. The pilot allows up to 14 water blocks in the span. It requires level landings, a walkable connection to the existing street network, and room for at least two new roadside plots on the far bank.
+
+```bash
+python gdmc_stage2.py ~/Desktop/terrain_256.json --bridge --output ~/Desktop/layout_256_bridge.json
+```
+
+On the 256 × 256 test terrain, the planner spans 10 water blocks and connects 9 plots on the far bank. The resulting network has 26 road and path segments and 77 reachable plots in total.
+
+![Stage 2 output with a bridge to an area on the other bank](examples/stage2_256_bridge.png)
+
 ## Data format
 
 - **Input** includes `heightmap[z][x]`, `biome_map[z][x]`, and an optional `water_mask[z][x]`.
-- **`roads`** records each segment’s type, width, and centerline. The road types are `main_street`, `side_street`, `local_link`, and `waterfront_path`.
+- **`roads`** records each segment’s type, width, and centerline. The road types are `main_street`, `side_street`, `local_link`, and `waterfront_path`. When a crossing is selected, a `bridge` segment also includes `deck_y` using the input heightmap’s vertical coordinate convention and `water_span` with the number of water cells under the centerline.
 - **`plots`** records plot polygons and walkable entrances for Stage 3. The right and bottom polygon edges are exclusive.
 - **`destinations`** records the network entrance, the selected junctions as `district_1`, `district_2`, and so on, plus available farm and shoreline access points.
 
