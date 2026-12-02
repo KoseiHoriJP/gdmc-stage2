@@ -152,7 +152,7 @@ def plan_layout(heightmap, biome_map, water_mask=None):
                 queue.append(other)
 
     # Generate four oriented rectangles from a road cell and a facing direction.
-    def plot_candidate(road_cell, direction, frontage, depth):
+    def plot_candidate(road_cell, direction, frontage, depth, reserved=()):
         dx, dz = direction
         entrance = (road_cell[0] + dx, road_cell[1] + dz)
         cells = {
@@ -160,7 +160,8 @@ def plan_layout(heightmap, biome_map, water_mask=None):
             for d in range(depth)
             for side in range(-(frontage // 2), frontage - frontage // 2)
         }
-        if cells & (occupied_plots | occupied_roads) or not cells <= land:
+        if (not cells <= land or not cells.isdisjoint(occupied_plots)
+                or not cells.isdisjoint(occupied_roads) or not cells.isdisjoint(reserved)):
             return None
         heights = [height(cell) for cell in cells]
         if max(heights) - min(heights) > 2 or abs(height(entrance) - height(road_cell)) > 1:
@@ -220,34 +221,49 @@ def plan_layout(heightmap, biome_map, water_mask=None):
             destinations["dock_approach"] = bank
             break
 
-    # Add up to two branches when their endpoints can open up residential land.
+    # Keep branches that provide access to at least two new building plots.
     side_width = 3
-    side_centers = usable_centers(side_width)
+    side_footprints = {p: footprint(p, side_width) for p in allowed}
     for junction in main[4:-4:9]:
-        if sum(road["type"] == "side_street" for road in roads) >= 2:
-            break
-        available = {
-            p for p in side_centers
-            if not footprint(p, side_width).intersection(occupied_plots)
-            and (p == junction or p not in occupied_roads)
-        }
-        # Allow the first outward steps to cross the width of the main road.
-        available.update(p for p in side_centers if distance(p, junction) <= 1
-                         and not footprint(p, side_width).intersection(occupied_plots))
         jx, jz = junction
+        best_branch = None
         for dx, dz in DIRECTIONS:
-            target = (jx + 7 * dx, jz + 7 * dz)
-            access = (target[0] + dx, target[1] + dz)
-            candidate = plot_candidate(access, (dx, dz), 5, 6)
-            if not candidate:
-                continue
-            path = route(junction, target, available)
-            if path and len(path) <= 12:
-                cells = set().union(*(footprint(p, side_width) for p in path))
-                if not candidate[0].intersection(cells):
-                    add_road("side_street", path, side_width)
-                    add_plot("house", candidate, access)
-                    break
+            for length in (12, 8):
+                target = (jx + length * dx, jz + length * dz)
+                available = {
+                    (x, z)
+                    for x in range(jx - length - 3, jx + length + 4)
+                    for z in range(jz - length - 3, jz + length + 4)
+                    if (x, z) in side_footprints
+                    and side_footprints[x, z].isdisjoint(occupied_plots)
+                    and ((x, z) not in occupied_roads or distance((x, z), junction) <= 1)
+                }
+                path = route(junction, target, available)
+                if not path or len(path) > length + 5:
+                    continue
+                road_cells = set().union(*(side_footprints[p] for p in path))
+                reserved = set(road_cells)
+                branch_plots = []
+                # Every access cell is adjacent to a walkable centerline cell.
+                for point in path[2:]:
+                    for access in neighbors(point):
+                        if access in occupied_roads or access not in road_cells:
+                            continue
+                        for direction in DIRECTIONS:
+                            candidate = plot_candidate(access, direction, 5, 6, reserved)
+                            if candidate:
+                                reserved.update(candidate[0])
+                                branch_plots.append((candidate, access))
+                if len(branch_plots) < 2:
+                    continue
+                score = len(branch_plots), -len(path)
+                if best_branch is None or score > best_branch[0]:
+                    best_branch = score, path, branch_plots
+        if best_branch:
+            _, path, branch_plots = best_branch
+            add_road("side_street", path, side_width)
+            for candidate, access in branch_plots:
+                add_plot("house", candidate, access)
 
     reachable = {entrance}
     queue = deque([entrance])
@@ -273,8 +289,6 @@ def plan_layout(heightmap, biome_map, water_mask=None):
             break
 
     for road_cell in sorted(reachable, key=lambda p: (distance(p, center), p)):
-        if len(plots) >= 18:
-            break
         for direction in DIRECTIONS:
             kind = "shop" if distance(road_cell, center) <= 6 else "house"
             candidate = plot_candidate(road_cell, direction, 5, 6)
