@@ -1,21 +1,34 @@
-# GDMC Stage 2 — Road and Plot Generation
+# GDMC Stage 2 — Road and Path Placement
 
-A Python planner that uses terrain-aware A* to connect key destinations and reserve roadside building plots. It runs with the Python standard library.
+Stage 2 finds flat, dry areas and connects them with roads that follow the terrain. It joins the areas with terrain-aware A* routes, grows side streets that serve at least two new plots, and adds local links where they shorten an existing walk. Narrow footpaths connect walkable stretches of the riverbank. The idea of connecting several buildable areas comes from [Slothlab’s GDMC 2025 entry](https://github.com/yawgmoth/GDMC25).
+
+## Run the included example
+
+Run this from the repository folder with Python 3. The planner uses the Python standard library.
 
 ```bash
 python gdmc_stage2.py examples/stage2_seed42_terrain.json --output layout.json
 ```
 
-The winding-river example produces two roads and two plots. The `--demo` option runs a smaller, flatter example. The output includes road widths and centerlines, plot polygons, and entrance coordinates.
-
-![Seed 42 top-down layout](examples/stage2_seed42_preview.png)
+The included 88 × 64 terrain produces **4 road and path segments and 9 plots**. You can also use the built-in sample with `python gdmc_stage2.py --demo --output layout.json`.
 
 ## Run the 256 × 256 map on macOS
 
-Save `terrain_256.json` to your Desktop. Download [the updated Python script](https://github.com/KoseiHoriJP/gdmc-stage2/blob/0e2f1dbc7d67607a2f668c52bf45d47b9d65dbba/gdmc_stage2.py) from its GitHub file page using **Download raw file**. Save it to Downloads as `gdmc_stage2.py`, then run:
+Save `terrain_256.json` to your Desktop and run this from the latest extracted repository folder.
 
 ```bash
-python ~/Downloads/gdmc_stage2.py ~/Desktop/terrain_256.json --output ~/Desktop/layout_256_v2.json
+python gdmc_stage2.py ~/Desktop/terrain_256.json --output ~/Desktop/layout_256.json
 ```
 
-On that test map, the updated planner prints `Generated 13 roads and 49 plots.` It keeps a side street when that branch makes room for at least two new plots. The full paths in the command allow it to run from any Terminal folder.
+On that map, the planner connects **3 buildable areas** and produces **22 road and path segments and 65 reachable plots**. Four of the street segments create local shortcuts. This layout develops one bank of the river.
+
+![Generated Stage 2 layout on the 256 × 256 map](examples/stage2_256_preview.png)
+
+## Data format
+
+- **Input** includes `heightmap[z][x]`, `biome_map[z][x]`, and an optional `water_mask[z][x]`.
+- **`roads`** records each segment’s type, width, and centerline. The road types are `main_street`, `side_street`, `local_link`, and `waterfront_path`.
+- **`plots`** records plot polygons and walkable entrances for Stage 3. The right and bottom polygon edges are exclusive.
+- **`destinations`** records the network entrance, the selected junctions as `district_1`, `district_2`, and so on, plus available farm and shoreline access points.
+
+Output coordinates use `[x, z]` relative to the input grid.

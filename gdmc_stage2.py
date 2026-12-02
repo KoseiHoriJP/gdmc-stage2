@@ -13,10 +13,12 @@ import argparse
 import heapq
 import json
 from collections import deque
+from itertools import combinations
 from pathlib import Path
 
 
 DIRECTIONS = ((1, 0), (-1, 0), (0, 1), (0, -1))
+ROAD_WIDTH = 3
 WATER_BIOMES = {
     "river", "frozen_river", "ocean", "deep_ocean", "warm_ocean",
     "lukewarm_ocean", "cold_ocean", "frozen_ocean", "deep_cold_ocean",
@@ -32,6 +34,145 @@ def area(x, z, width, depth):
     return {(i, j) for i in range(x, x + width) for j in range(z, z + depth)}
 
 
+def neighbors(point):
+    x, z = point
+    return ((x + dx, z + dz) for dx, dz in DIRECTIONS)
+
+
+def footprint(point, width):
+    x, z = point
+    radius = width // 2
+    return area(x - radius, z - radius, width, width)
+
+
+def walk_distances(start, allowed, height, limit=None):
+    """Count walkable steps through a set of cells, optionally up to a limit."""
+    steps = {start: 0}
+    queue = deque([start])
+    while queue:
+        point = queue.popleft()
+        if steps[point] == limit:
+            continue
+        for other in neighbors(point):
+            if (other in allowed and other not in steps
+                    and abs(height(other) - height(point)) <= 1):
+                steps[other] = steps[point] + 1
+                queue.append(other)
+    return steps
+
+
+def route(start, goal, allowed, height):
+    """Find a terrain-aware A* route and its cost. An empty path is unreachable."""
+    if start not in allowed or goal not in allowed:
+        return [], 0
+
+    queue = [(distance(start, goal), 0, start)]
+    costs = {start: 0}
+    previous = {}
+    while queue:
+        _, cost, point = heapq.heappop(queue)
+        if cost != costs[point]:
+            continue
+        if point == goal:
+            path = [goal]
+            while path[-1] != start:
+                path.append(previous[path[-1]])
+            return path[::-1], cost
+
+        for other in neighbors(point):
+            if other not in allowed:
+                continue
+            rise = abs(height(other) - height(point))
+            if rise > 1:
+                continue
+            new_cost = cost + 1 + 4 * rise
+            if new_cost < costs.get(other, float("inf")):
+                costs[other] = new_cost
+                previous[other] = point
+                heapq.heappush(queue, (new_cost + distance(other, goal), new_cost, other))
+    return [], 0
+
+
+def nearest_shore(land, shore):
+    """Measure distance to the bank through dry land for site and path selection."""
+    distances = {point: 0 for point in shore}
+    queue = deque(shore)
+    while queue:
+        point = queue.popleft()
+        for other in neighbors(point):
+            if other in land and other not in distances:
+                distances[other] = distances[point] + 1
+                queue.append(other)
+    return distances
+
+
+def choose_buildable_areas(corridor, edge, width, depth, shore_distance, height):
+    """Pick separated junctions surrounded by broad patches of flat ground."""
+    span = max(width, depth)
+    target_count = min(6, (span + 95) // 96)
+    spacing = max(16, min(64, span // 4))
+    map_center = (width // 2, depth // 2)
+    interior = corridor - edge
+    sample = [p for p in interior if p[0] % 4 == 0 and p[1] % 4 == 0]
+
+    flat_ground = set()
+    for point in corridor:
+        pad = footprint(point, 5)
+        if pad <= corridor:
+            heights = [height(p) for p in pad]
+            if max(heights) - min(heights) <= 2:
+                flat_ground.add(point)
+
+    candidates = []
+    for x, z in sample or interior or corridor:
+        # Estimate local buildable space within a 21 by 21 block window.
+        space = sum(
+            (i, j) in flat_ground
+            for i in range(x - 10, x + 11)
+            for j in range(z - 10, z + 11)
+        )
+        point = (x, z)
+        shore_offset = abs(shore_distance.get(point, 24) - 24)
+        candidates.append((-space, shore_offset, distance(point, map_center), point))
+
+    centers = []
+    for negative_space, _, _, point in sorted(candidates):
+        if centers and negative_space > -150:
+            break
+        if all(distance(point, center) >= spacing for center in centers):
+            centers.append(point)
+        if len(centers) == target_count:
+            break
+    return centers
+
+
+def connect_buildable_areas(entrance, centers, corridor, height):
+    """Connect the entrance and junctions using Prim's tree of feasible A* routes."""
+    candidates = []
+    for a, b in combinations([entrance, *centers], 2):
+        path, cost = route(a, b, corridor, height)
+        if path:
+            candidates.append((cost, a, b, path))
+    candidates.sort()
+
+    connected = {entrance}
+    centerlines = {entrance}
+    while len(connected) < len(centers) + 1:
+        link = next((c for c in candidates if (c[1] in connected) != (c[2] in connected)), None)
+        if link is None:
+            break
+        _, a, b, path = link
+        # Follow the new junction's route up to its first contact with an existing road.
+        if a in connected:
+            path = path[::-1]
+        connected.add(path[0])
+        join = next(i for i, point in enumerate(path) if point in centerlines)
+        path = path[:join + 1]
+        centerlines.update(path)
+        if len(path) > 1:
+            yield path
+
+
 def plan_layout(heightmap, biome_map, water_mask=None):
     """Return road segments, buildable plots, and selected road destinations."""
     if not heightmap or not heightmap[0]:
@@ -40,118 +181,74 @@ def plan_layout(heightmap, biome_map, water_mask=None):
     for grid in (heightmap, biome_map, water_mask):
         if grid is not None and (len(grid) != rows or any(len(row) != cols for row in grid)):
             raise ValueError("All terrain grids must have the same rectangular shape.")
+
     def height(point):
         x, z = point
         return heightmap[z][x]
 
-    def biome(point):
-        x, z = point
-        return biome_map[z][x].split(":")[-1]
-
-    land = {(x, z) for z in range(rows) for x in range(cols)}
-
-    def is_water(point):
-        x, z = point
+    def is_water(x, z):
         if water_mask is not None:
             return water_mask[z][x]
-        return biome(point) in WATER_BIOMES
+        return biome_map[z][x].split(":")[-1] in WATER_BIOMES
 
-    water = {point for point in land if is_water(point)}
-    land -= water
-
-    def neighbors(point):
-        x, z = point
-        return [(x + dx, z + dz) for dx, dz in DIRECTIONS]
-
-    shore = {point for point in land if water.intersection(neighbors(point))}
-
-    def footprint(point, width):
-        radius = width // 2
-        x, z = point
-        return area(x - radius, z - radius, width, width)
-
-    def usable_centers(width):
-        centers = set()
-        for point in land:
-            cells = footprint(point, width)
-            if cells <= land and all(abs(height(c) - height(point)) <= 1 for c in cells):
-                centers.add(point)
-        return centers
-
-    def route(start, goal, allowed):
-        if start not in allowed or goal not in allowed:
-            return []
-        queue = [(distance(start, goal), 0, start)]
-        costs = {start: 0}
-        previous = {}
-        while queue:
-            _, cost, point = heapq.heappop(queue)
-            if cost != costs[point]:
-                continue
-            if point == goal:
-                path = [goal]
-                while path[-1] != start:
-                    path.append(previous[path[-1]])
-                return path[::-1]
-            for other in neighbors(point):
-                if other not in allowed:
-                    continue
-                rise = abs(height(other) - height(point))
-                if rise > 1:
-                    continue
-                new_cost = cost + 1 + 4 * rise
-                if new_cost < costs.get(other, float("inf")):
-                    costs[other] = new_cost
-                    previous[other] = point
-                    heapq.heappush(queue, (new_cost + distance(other, goal), new_cost, other))
-        return []
+    land = set()
+    water = set()
+    for z in range(rows):
+        for x in range(cols):
+            (water if is_water(x, z) else land).add((x, z))
 
     roads, plots = [], []
     occupied_roads, occupied_plots = set(), set()
     destinations = {}
     result = {"roads": roads, "plots": plots, "destinations": destinations}
 
+    # A road needs a dry, walkable footprint around every centerline cell.
+    road_cells = set()
+    for point in land:
+        cells = footprint(point, ROAD_WIDTH)
+        if cells <= land and all(abs(height(cell) - height(point)) <= 1 for cell in cells):
+            road_cells.add(point)
+
+    def distance_to_edge(point):
+        x, z = point
+        return min(x, z, cols - 1 - x, rows - 1 - z)
+
+    edge = {point for point in road_cells if distance_to_edge(point) == 1}
+    remaining = set(road_cells)
+    corridor = set()
+    for start in sorted(road_cells, key=lambda p: (p not in edge, p)):
+        if start in remaining:
+            component = set(walk_distances(start, road_cells, height))
+            remaining.difference_update(component)
+            if len(component) > len(corridor):
+                corridor = component
+
+    if len(corridor) < 2:
+        return result
+
+    shore = {point for point in land if water.intersection(neighbors(point))}
+    shore_distance = nearest_shore(land, shore)
+    centers = choose_buildable_areas(corridor, edge, cols, rows, shore_distance, height)
+    entry = min(corridor - set(centers), key=lambda p: (
+        distance_to_edge(p), distance(p, centers[0]), p
+    ), default=None)
+    if entry is None:
+        return result
+
     def add_road(kind, path, width):
         roads.append({"type": kind, "width": width, "centerline": path})
         for point in path:
             occupied_roads.update(footprint(point, width))
 
-    # Find the largest connected road corridor that can be reached from a map edge.
-    road_width = 3
-    allowed = usable_centers(road_width)
-    edge = {p for p in allowed if min(p[0], p[1], cols - 1 - p[0], rows - 1 - p[1]) == 1}
-    remaining = set(allowed)
-    district = set()
-    for start in sorted(edge):
-        if start not in remaining:
-            continue
-        queue = deque([start])
-        component = {start}
-        remaining.remove(start)
-        while queue:
-            point = queue.popleft()
-            for other in neighbors(point):
-                if other in remaining and abs(height(other) - height(point)) <= 1:
-                    queue.append(other)
-                    component.add(other)
-                    remaining.remove(other)
-        if len(component) > len(district):
-            district = component
+    for path in connect_buildable_areas(entry, centers, corridor, height):
+        add_road("main_street", path, ROAD_WIDTH)
 
-    if not district:
-        return result
+    entrance = min((p for p in neighbors(entry) if p in occupied_roads and distance_to_edge(p) == 0),
+                   default=entry)
+    destinations["town_entrance"] = entrance
+    for number, center in enumerate(centers, start=1):
+        destinations[f"district_{number}"] = center
 
-    # Measure river proximity once so scoring remains inexpensive on large maps.
-    shore_distance = {p: 0 for p in shore}
-    queue = deque(shore)
-    while queue:
-        point = queue.popleft()
-        for other in neighbors(point):
-            if other in land and other not in shore_distance:
-                shore_distance[other] = shore_distance[point] + 1
-                queue.append(other)
-
-    # Generate four oriented rectangles from a road cell and a facing direction.
     def plot_candidate(road_cell, direction, frontage, depth, reserved=()):
         dx, dz = direction
         entrance = (road_cell[0] + dx, road_cell[1] + dz)
@@ -184,100 +281,122 @@ def plan_layout(heightmap, biome_map, water_mask=None):
         })
         occupied_plots.update(cells)
 
-    def center_score(point):
-        center = (cols // 2, rows // 2)
-        return (distance(point, center) + abs(shore_distance.get(point, 8) - 8), point)
+    def local_route(start, end):
+        """Keep a local street close to its endpoints and clear of reserved plots."""
+        left, right = sorted((start[0], end[0]))
+        top, bottom = sorted((start[1], end[1]))
+        allowed = {
+            (x, z)
+            for x in range(left - 3, right + 4)
+            for z in range(top - 3, bottom + 4)
+            if (x, z) in corridor
+            and footprint((x, z), ROAD_WIDTH).isdisjoint(occupied_plots)
+            and ((x, z) not in occupied_roads
+                 or min(distance((x, z), start), distance((x, z), end)) <= 1)
+        }
+        path, _ = route(start, end, allowed, height)
+        return path
 
-    market_site = None
-    for center in sorted(district, key=center_score):
-        if center in edge:
+    def branch_plots(path):
+        reserved = set().union(*(footprint(p, ROAD_WIDTH) for p in path))
+        sites = []
+        # Keep the end of each branch free for a possible street connection.
+        for point in path[3:-2]:
+            for access in neighbors(point):
+                if access in occupied_roads:
+                    continue
+                for direction in DIRECTIONS:
+                    candidate = plot_candidate(access, direction, 5, 6, reserved)
+                    if candidate:
+                        reserved.update(candidate[0])
+                        sites.append((candidate, access))
+        return sites
+
+    junctions = set(centers)
+    for road in roads:
+        junctions.update(road["centerline"][4:-4:9])
+
+    def distance_to_center(point):
+        return min(distance(point, center) for center in centers)
+
+    branch_ends = []
+    for junction in sorted(junctions, key=lambda p: (distance_to_center(p), p)):
+        if distance_to_center(junction) > 26:
             continue
-        entrance = min(edge & district, key=lambda p: (distance(p, center), p))
-        main = route(entrance, center, district)
-        main_cells = set().union(*(footprint(p, road_width) for p in main))
-        for dx, dz in DIRECTIONS:
-            access = (center[0] + dx, center[1] + dz)
-            candidate = plot_candidate(access, (dx, dz), 7, 7)
-            if candidate and not candidate[0].intersection(main_cells):
-                market_site = candidate, access
-                break
-        if market_site:
-            break
-
-    if not market_site:
-        return result
-    add_road("main_street", main, road_width)
-    add_plot("market", market_site[0], market_site[1])
-    entrance = min(p for p in neighbors(entrance)
-                   if p in occupied_roads and (p[0] in (0, cols - 1) or p[1] in (0, rows - 1)))
-    destinations.update(town_entrance=entrance, market=market_site[0][1])
-
-    # A narrow path can approach dry shoreline cells without crossing water.
-    footpath_land = land - occupied_plots
-    for bank in sorted(shore & footpath_land, key=lambda p: (distance(p, center), p))[:20]:
-        path = route(center, bank, footpath_land)
-        if path:
-            add_road("waterfront_path", path, 1)
-            destinations["dock_approach"] = bank
-            break
-
-    # Keep branches that provide access to at least two new building plots.
-    side_width = 3
-    side_footprints = {p: footprint(p, side_width) for p in allowed}
-    for junction in main[4:-4:9]:
-        jx, jz = junction
+        x, z = junction
         best_branch = None
         for dx, dz in DIRECTIONS:
             for length in (12, 8):
-                target = (jx + length * dx, jz + length * dz)
-                available = {
-                    (x, z)
-                    for x in range(jx - length - 3, jx + length + 4)
-                    for z in range(jz - length - 3, jz + length + 4)
-                    if (x, z) in side_footprints
-                    and side_footprints[x, z].isdisjoint(occupied_plots)
-                    and ((x, z) not in occupied_roads or distance((x, z), junction) <= 1)
-                }
-                path = route(junction, target, available)
+                end = (x + length * dx, z + length * dz)
+                if end in occupied_roads:
+                    continue
+                path = local_route(junction, end)
                 if not path or len(path) > length + 5:
                     continue
-                road_cells = set().union(*(side_footprints[p] for p in path))
-                reserved = set(road_cells)
-                branch_plots = []
-                # Every access cell is adjacent to a walkable centerline cell.
-                for point in path[2:]:
-                    for access in neighbors(point):
-                        if access in occupied_roads or access not in road_cells:
-                            continue
-                        for direction in DIRECTIONS:
-                            candidate = plot_candidate(access, direction, 5, 6, reserved)
-                            if candidate:
-                                reserved.update(candidate[0])
-                                branch_plots.append((candidate, access))
-                if len(branch_plots) < 2:
+                sites = branch_plots(path)
+                if len(sites) < 2:
                     continue
-                score = len(branch_plots), -len(path)
+                score = (len(sites), -len(path))
                 if best_branch is None or score > best_branch[0]:
-                    best_branch = score, path, branch_plots
+                    best_branch = (score, path, sites[:2])
         if best_branch:
-            _, path, branch_plots = best_branch
-            add_road("side_street", path, side_width)
-            for candidate, access in branch_plots:
+            _, path, sites = best_branch
+            add_road("side_street", path, ROAD_WIDTH)
+            branch_ends.append(path[-1])
+            for candidate, access in sites:
                 add_plot("house", candidate, access)
 
-    reachable = {entrance}
-    queue = deque([entrance])
-    while queue:
-        point = queue.popleft()
-        for other in neighbors(point):
-            if (other in occupied_roads and other not in reachable
-                    and abs(height(point) - height(other)) <= 1):
-                reachable.add(other)
-                queue.append(other)
+    # A connection between branches earns its place when it shortens an existing walk.
+    for a, b in sorted(combinations(branch_ends, 2), key=lambda pair: (distance(*pair), pair)):
+        gap = distance(a, b)
+        if not 6 <= gap <= 20:
+            continue
+        path = local_route(a, b)
+        if path and len(path) - 1 <= gap + 6:
+            comparable_walks = walk_distances(a, occupied_roads, height, len(path) + 6)
+            if b not in comparable_walks:
+                add_road("local_link", path, ROAD_WIDTH)
 
-    roadside = sorted(reachable, key=lambda p: (distance(p, entrance), p))
-    for road_cell in roadside:
-        if distance(road_cell, center) < 9:
+    street_frontage = occupied_roads.copy()
+
+    # Make dry approaches to the bank, then join compatible approaches along the water.
+    if shore:
+        footpath_land = land - occupied_plots
+        reachable_bank = shore & walk_distances(entrance, footpath_land, height).keys()
+        connected_roads = set(walk_distances(entrance, occupied_roads, height))
+        bank_accesses = []
+        for center in centers:
+            banks = sorted(
+                (p for p in reachable_bank
+                 if distance(p, center) <= 48 and all(distance(p, other) >= 16 for other in bank_accesses)),
+                key=lambda p: (distance(p, center), p),
+            )
+            for bank in banks[:12]:
+                path, _ = route(bank, center, footpath_land, height)
+                if not path:
+                    continue
+                join = next(i for i, p in enumerate(path) if p in connected_roads)
+                if join > 63:
+                    continue
+                if join > 0:
+                    approach = path[:join + 1]
+                    add_road("waterfront_path", approach, 1)
+                    connected_roads.update(approach)
+                bank_accesses.append(bank)
+                break
+
+        if bank_accesses:
+            destinations["dock_approach"] = bank_accesses[0]
+        bank_strip = {p for p in footpath_land if shore_distance.get(p, 4) <= 3}
+        for a, b in sorted(combinations(bank_accesses, 2), key=lambda pair: (distance(*pair), pair)):
+            path, _ = route(a, b, bank_strip, height)
+            if path and len(path) - 1 <= 2 * distance(a, b):
+                if b not in walk_distances(a, occupied_roads, height, len(path) - 1):
+                    add_road("waterfront_path", path, 1)
+
+    reachable = walk_distances(entrance, street_frontage, height)
+    for road_cell in sorted(reachable, key=lambda p: (reachable[p], p)):
+        if distance_to_center(road_cell) < 9:
             continue
         for direction in DIRECTIONS:
             candidate = plot_candidate(road_cell, direction, 9, 10)
@@ -288,12 +407,12 @@ def plan_layout(heightmap, biome_map, water_mask=None):
         if "farm" in destinations:
             break
 
-    for road_cell in sorted(reachable, key=lambda p: (distance(p, center), p)):
+    nearby = (p for p in reachable if distance_to_center(p) <= 32)
+    for road_cell in sorted(nearby, key=lambda p: (distance_to_center(p), p)):
         for direction in DIRECTIONS:
-            kind = "shop" if distance(road_cell, center) <= 6 else "house"
             candidate = plot_candidate(road_cell, direction, 5, 6)
             if candidate:
-                add_plot(kind, candidate, road_cell)
+                add_plot("house", candidate, road_cell)
 
     return result
 
