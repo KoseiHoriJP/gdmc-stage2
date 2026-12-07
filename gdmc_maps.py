@@ -4,9 +4,10 @@ import struct
 import zlib
 from html import escape
 
-AREA_COLORS = {"plain": (181, 204, 141), "woodland": (104, 151, 111),
+AREA_COLORS = {"plain": (181, 204, 141), "woodland": (104, 151, 111), "mountain": (151, 139, 164),
                "hills": (201, 162, 119), "waterfront": (145, 199, 181)}
 WATER = (70, 118, 147)
+LOT_COLORS = {1: (145, 116, 145), 2: (103, 162, 159), 3: (222, 173, 102)}
 
 
 def png_bytes(pixels, scale=1):
@@ -56,7 +57,7 @@ def write_stage_maps(path, terrain, layout, streets):
     w, h = width * scale, depth * scale
     top = 156
     lower = top + h
-    total_height = int(lower + 161)
+    total_height = int(lower + 177)
     svg = [f'<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" '
            f'width="1440" height="{total_height}" viewBox="0 0 1440 {total_height}" '
            'font-family="DejaVu Sans, Arial, sans-serif">',
@@ -79,7 +80,7 @@ def write_stage_maps(path, terrain, layout, streets):
     label(29, 80, f"{width} × {depth} Minecraft blocks · Same terrain and orientation in all three views", 18)
     headings = [("Terrain areas", "Terrain boundaries before road planning"),
                 ("Regional connections", "Junctions linked through selected crossings"),
-                ("Local streets and paths", "Full road widths and reachable plots")]
+                ("Local streets and paths", "Road widths and building limits on each plot")]
     for index, (name, subtitle) in enumerate(headings):
         left = 28 + index * 476
         ox = left + (444 - w) / 2
@@ -121,23 +122,42 @@ def write_stage_maps(path, terrain, layout, streets):
                     svg.append(f'<circle cx="{x:.1f}" cy="{y:.1f}" r="4.4" stroke="#274537" '
                                f'stroke-width="1.8" fill="{"#f7f3cc" if active else "#a5b5aa"}"/>')
                 svg.append('</g>')
+        landing = layout["destinations"].get("coastal_landing")
+        if index == 2 and landing:
+            lx, ly = xy(landing)
+            svg.append(f'<g><title>Coastal landing</title><circle cx="{lx:.1f}" cy="{ly:.1f}" '
+                       'r="5.6" fill="#16334b" stroke="white" stroke-width="2.5"/></g>')
         svg.append(f'<rect x="{ox:.2f}" y="{top}" width="{w:.2f}" height="{h:.2f}" '
                    'fill="none" stroke="#a9b9a8"/>')
 
     bridges = sum(link["kind"] == "bridge" for link in links)
     label(28, lower + 31, f"{len(regions)} land areas", 17, 700)
     label(504, lower + 31, f"{len(links)} regional links · {bridges} bridge{'s' if bridges != 1 else ''}", 17, 700)
-    label(980, lower + 31, f"{reach} reachable junctions · {layout['coverage']['served_percent']}% street coverage", 17, 700)
+    coverage = layout["coverage"]
+    label(980, lower + 31, f"{reach} reachable junctions · {len(layout['plots'])} plots", 17, 700)
+    coverage_text = f"{coverage['served_percent']}% of connected road-suitable land"
+    if "served_dry_land_percent" in coverage:
+        coverage_text += f" · {coverage['served_dry_land_percent']}% of all dry land"
+    label(980, lower + 55, coverage_text, 14)
     legend = [("Plains", AREA_COLORS["plain"]), ("Woodland", AREA_COLORS["woodland"]),
-              ("Hills", AREA_COLORS["hills"]), ("Waterfront", AREA_COLORS["waterfront"]), ("Water", WATER)]
+              ("Hills", AREA_COLORS["hills"]), ("Mountains", AREA_COLORS["mountain"]),
+              ("Waterfront", AREA_COLORS["waterfront"]), ("Water", WATER)]
     x = 28
     for name, color in legend:
         svg.append(f'<rect x="{x}" y="{lower+61}" width="16" height="12" fill="rgb{color}"/>')
         label(x+23, lower+72, name, 15)
         x += 112
     label(28, lower + 104, "Regional map", 15, 700)
-    label(152, lower + 104, "Circles are junctions. Amber diamonds mark land crossings. Purple diamonds mark bridges.", 15)
+    label(152, lower + 104, "Cream circles are reachable junctions. Gray circles are isolated. Diamonds mark land crossings or bridges.", 15)
     label(28, lower + 133, "Street map", 15, 700)
-    label(152, lower + 133, "Cream main roads · orange collectors · tan local streets · yellow footpaths · purple bridge decks", 15)
+    street_key = "Cream main roads · orange collectors · tan local streets · yellow footpaths · purple bridge decks"
+    if layout["destinations"].get("coastal_landing"):
+        street_key += " · dark blue dot at the coastal landing"
+    label(152, lower + 133, street_key, 15)
+    label(28, lower + 158, "Plot limits", 15, 700)
+    for index, (floors, color) in enumerate(LOT_COLORS.items()):
+        x = 152 + index * 205
+        svg.append(f'<rect x="{x}" y="{lower+146}" width="16" height="13" fill="rgb{color}"/>')
+        label(x+23, lower+158, f"{floors} floor{'s' if floors != 1 else ''} maximum", 15)
     svg.append('</svg>')
     path.write_text("\n".join(svg), encoding="utf-8")

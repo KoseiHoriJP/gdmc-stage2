@@ -5,7 +5,9 @@ from math import ceil
 
 DIRECTIONS = ((1, 0), (-1, 0), (0, 1), (0, -1))
 TERRAIN_NAMES = {"plain": "Plains", "woodland": "Woodland", "hills": "Hills",
-                 "waterfront": "Waterfront"}
+                 "mountain": "Mountains", "waterfront": "Waterfront"}
+WOODED_BIOMES = ("forest", "taiga", "jungle", "grove")
+MOUNTAIN_BIOMES = ("mountain", "peak", "snowy_slopes")
 
 
 def distance(a, b):
@@ -128,9 +130,39 @@ def split_patch(patch, height):
     return parts
 
 
-def map_regions(rows, cols, land, height, woodland, shore_distance, road_cells, home):
-    """Label all dry cells before considering any roads. Water has the reserved ID zero."""
-    kinds = {}
+def identify_sea(rows, cols, water, biome):
+    """Trace ocean water inland from the map frame, stopping at named fresh water."""
+    frame = {(x, z) for x in range(cols) for z in (0, rows - 1)}
+    frame.update((x, z) for x in (0, cols - 1) for z in range(rows))
+    wet_frame = frame & water
+    ocean_frame = {p for p in wet_frame if "ocean" in biome(p)}
+
+    def freshwater(p):
+        name = biome(p)
+        return any(word in name for word in ("lake", "river", "pond"))
+
+    # With a mask and no biome labels, a closed wet frame is evidence of open sea.
+    sea = {p for p in wet_frame if not freshwater(p)} if frame <= water else ocean_frame
+    queue = deque(sorted(sea))
+    while queue:
+        for q in neighbors(queue.popleft()):
+            if q in water and q not in sea and not freshwater(q):
+                sea.add(q)
+                queue.append(q)
+    return sea, frame <= sea and len(water) < rows * cols
+
+
+def survey_terrain(land, height, biome, shore_distance, sea):
+    """Survey unmerged terrain at each dry cell, including its surrounding relief."""
+    if not land:
+        return {}, {}
+    if sea:
+        elevations = sorted(height(p) for p in sea)
+        baseline = elevations[len(elevations) // 2]
+    else:
+        elevations = sorted(height(p) for p in land)
+        baseline = elevations[len(elevations) // 10]
+    kinds, relief = {}, {}
     for x, z in land:
         p = (x, z)
         levels = [height(p)]
@@ -139,14 +171,24 @@ def map_regions(rows, cols, land, height, woodland, shore_distance, road_cells, 
                 q = (x + dx, z + dz)
                 if q in land:
                     levels.append(height(q))
-        if max(levels) - min(levels) >= 6:
+        relief[p] = max(levels) - min(levels)
+        name = biome(p)
+        if (height(p) - baseline >= 24 or relief[p] >= 18
+                or any(word in name for word in MOUNTAIN_BIOMES)):
+            kinds[p] = "mountain"
+        elif relief[p] >= 6:
             kinds[p] = "hills"
         elif shore_distance.get(p, 9) <= 8:
             kinds[p] = "waterfront"
-        elif p in woodland:
+        elif any(word in name for word in WOODED_BIOMES):
             kinds[p] = "woodland"
         else:
             kinds[p] = "plain"
+    return kinds, relief
+
+
+def map_regions(rows, cols, land, height, kinds, road_cells, home):
+    """Label all dry cells before considering any roads. Water has the reserved ID zero."""
 
     owners, areas = {}, []
     def register(cells, kind):

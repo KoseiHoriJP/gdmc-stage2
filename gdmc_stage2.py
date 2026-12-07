@@ -1,7 +1,7 @@
 """Plan roads and plots from a terrain grid using only the Python standard library.
 
 Run: python gdmc_stage2.py --demo --output layout.json
-Run the flat-city example with --demo flat, or a synthetic landscape with --random-map --seed 42.
+Run the flat-city example with --demo flat, or a synthetic island with --random-map --seed 42.
 Or:  python gdmc_stage2.py terrain.json --output layout.json
 Use --bridge to allow one crossing where both banks support a road.
 Use --coverage 90 to request wider coverage and --preview town.png for the street map.
@@ -23,20 +23,22 @@ from itertools import combinations, groupby
 from pathlib import Path
 
 
-from gdmc_maps import png_bytes, write_stage_maps
-from gdmc_regions import (DIRECTIONS, distance, neighbors, walk_distances, route,
-                          map_regions, regional_network)
+from gdmc_maps import AREA_COLORS, LOT_COLORS, png_bytes, write_stage_maps
+from gdmc_regions import (DIRECTIONS, WOODED_BIOMES, distance, identify_sea, map_regions,
+                          neighbors, regional_network, route, survey_terrain, walk_distances)
 ROAD_WIDTH = 3
 MAIN_ROAD_WIDTH = 5
 BLOCK_WIDTH, BLOCK_DEPTH = 18, 16
 MAX_BRIDGE_SPAN = 14
-WOODED_BIOMES = ("forest", "taiga", "jungle", "grove")
 SERVICE_RADIUS = 12
 DEFAULT_COVERAGE = 85
+MAX_ROAD_RELIEF = 15
+MAX_SITE_RELIEF = 11
+TERRAIN_RANK = {"plain": 0, "woodland": 1, "waterfront": 2, "hills": 3, "mountain": 4}
 WATER_BIOMES = {
     "river", "frozen_river", "ocean", "deep_ocean", "warm_ocean",
     "lukewarm_ocean", "cold_ocean", "frozen_ocean", "deep_cold_ocean",
-    "deep_frozen_ocean", "deep_lukewarm_ocean",
+    "deep_frozen_ocean", "deep_lukewarm_ocean", "deep_warm_ocean", "lake",
 }
 
 
@@ -61,7 +63,7 @@ def straight_line(a, b):
 
 
 def extend_service(distances, streets, corridor, height):
-    """Update walking distances within SERVICE_RADIUS of vehicle street centerlines."""
+    """Update walking distances from vehicle centerlines through the supplied ground."""
     queue = deque()
     for point in streets:
         if point in corridor and distances.get(point) != 0:
@@ -106,7 +108,7 @@ def nearest_shore(land, shore):
     return distances
 
 
-def bridge_options(shore, land, water, corridor, road_cells, height):
+def bridge_options(shore, land, water, corridor, road_cells, height, sea):
     """Find straight, level deck footprints joining separate road corridors."""
     for x, z in sorted(shore):
         for dx, dz in DIRECTIONS:
@@ -127,12 +129,12 @@ def bridge_options(shore, land, water, corridor, road_cells, height):
             path = [(x + i * dx, z + i * dz) for i in range(-1, span + 3)]
             deck_y = height(start)
             cells = set().union(*(footprint(point, ROAD_WIDTH) for point in path))
-            if all((point in land and height(point) == deck_y)
+            if cells.isdisjoint(sea) and all((point in land and height(point) == deck_y)
                    or (point in water and height(point) < deck_y) for point in cells):
                 yield path, cells, deck_y, span
 
 
-def survey_blocks(number, hub, territory, land, shore, height, region_at):
+def survey_blocks(number, hub, territory, plains, shore, height, region_at):
     """Find complete street blocks with walkable perimeters and usable lot interiors."""
     # Anchor a separate street grid at the junction of each plains region.
     origin_x, origin_z = hub
@@ -158,7 +160,7 @@ def survey_blocks(number, hub, territory, land, shore, height, region_at):
             if not perimeter <= territory:
                 continue
             zone = area(left - 1, z - 1, right - left + 3, BLOCK_DEPTH + 3)
-            if not zone <= land or not zone.isdisjoint(shore):
+            if not zone <= plains or not zone.isdisjoint(shore):
                 continue
             if any(region_at(p) != number for p in zone):
                 continue
@@ -184,6 +186,25 @@ def survey_blocks(number, hub, territory, land, shore, height, region_at):
     return pending
 
 
+def building_limits(cells, height, kinds, relief):
+    """Apply the most restrictive terrain and slope found anywhere under the building site."""
+    levels = [height(p) for p in cells]
+    site_rise = max(levels) - min(levels)
+    if site_rise > 2 or any(relief[p] > MAX_SITE_RELIEF for p in cells):
+        return None
+    terrain = max((kinds[p] for p in cells), key=TERRAIN_RANK.__getitem__)
+    if terrain in ("mountain", "hills"):
+        if site_rise > 1:
+            return None
+        floors, blocks = 1, 5
+    elif terrain == "plain" and site_rise <= 1:
+        floors, blocks = 3, 12
+    else:
+        floors, blocks = 2, 8
+    return {"terrain": terrain, "site_relief_blocks": site_rise,
+            "max_floors": floors, "max_height_blocks": blocks}
+
+
 def plan_layout(heightmap, biome_map, water_mask=None, *, allow_bridge=False,
                 coverage_target=DEFAULT_COVERAGE):
     """Return road segments, buildable plots, and selected road destinations."""
@@ -200,10 +221,15 @@ def plan_layout(heightmap, biome_map, water_mask=None, *, allow_bridge=False,
         x, z = point
         return heightmap[z][x]
 
+    def biome(point):
+        x, z = point
+        name = biome_map[z][x] if biome_map is not None else None
+        return name.split(":")[-1] if isinstance(name, str) else ""
+
     def is_water(x, z):
         if water_mask is not None:
             return water_mask[z][x]
-        return biome_map[z][x].split(":")[-1] in WATER_BIOMES
+        return biome((x, z)) in WATER_BIOMES
 
     land = set()
     water = set()
@@ -211,16 +237,23 @@ def plan_layout(heightmap, biome_map, water_mask=None, *, allow_bridge=False,
         for x in range(cols):
             (water if is_water(x, z) else land).add((x, z))
 
+    sea, sea_surrounded = identify_sea(rows, cols, water, biome)
+    shore = {point for point in land if water.intersection(neighbors(point))}
+    shore_distance = nearest_shore(land, shore)
+    kinds, relief = survey_terrain(land, height, biome, shore_distance, sea)
     roads, plots, city_blocks = [], [], []
     occupied_roads, occupied_plots = set(), set()
     bridge_deck = {}
     destinations = {}
     result = {"roads": roads, "plots": plots, "destinations": destinations, "city_blocks": city_blocks}
+    result["landscape"] = {"surrounded_by_sea": sea_surrounded, "sea_cells": len(sea),
+                           "entrance_kind": None}
 
     coverage = {
         "target_percent": coverage_target, "walking_radius": SERVICE_RADIUS,
         "map_road_suitable_cells": 0, "connected_suitable_cells": 0,
         "served_cells": 0, "served_percent": 0.0,
+        "dry_land_cells": len(land), "served_dry_land_cells": 0, "served_dry_land_percent": 0.0,
     }
     result["coverage"] = coverage
 
@@ -231,7 +264,8 @@ def plan_layout(heightmap, biome_map, water_mask=None, *, allow_bridge=False,
     road_cells = set()
     for point in land:
         cells = footprint(point, ROAD_WIDTH)
-        if cells <= land and all(abs(height(cell) - height(point)) <= 1 for cell in cells):
+        if (cells <= land and all(relief[cell] <= MAX_ROAD_RELIEF
+                                 and abs(height(cell) - height(point)) <= 1 for cell in cells)):
             road_cells.add(point)
 
     def distance_to_edge(point):
@@ -251,16 +285,8 @@ def plan_layout(heightmap, biome_map, water_mask=None, *, allow_bridge=False,
     coverage["map_road_suitable_cells"] = len(road_cells)
     coverage["connected_suitable_cells"] = len(corridor)
 
-    shore = {point for point in land if water.intersection(neighbors(point))}
-    shore_distance = nearest_shore(land, shore)
-    woodland = set()
-    if biome_map is not None:
-        for x, z in land:
-            biome = biome_map[z][x]
-            if isinstance(biome, str) and any(name in biome for name in WOODED_BIOMES):
-                woodland.add((x, z))
     region_grid, regions, territories = map_regions(
-        rows, cols, land, height, woodland, shore_distance, road_cells, corridor
+        rows, cols, land, height, kinds, road_cells, corridor
     )
     result.update(region_map=region_grid, regions=regions, region_connections=[], region_root=None)
     if len(corridor) < 2:
@@ -269,10 +295,15 @@ def plan_layout(heightmap, biome_map, water_mask=None, *, allow_bridge=False,
     def region_at(p):
         return region_grid[p[1]][p[0]]
 
-    street_penalties = dict.fromkeys(woodland, 2)
-    for point, setback in shore_distance.items():
-        if setback < 4:
-            street_penalties[point] = street_penalties.get(point, 0) + 4 - setback
+    # A small terrain patch may have been absorbed into a neighboring district.
+    # Both the physical site and the district's rules apply to roads and lots.
+    district_kinds = {r["id"]: r["terrain"] for r in regions}
+    site_kinds = {p: max(kinds[p], district_kinds[region_at(p)], key=TERRAIN_RANK.__getitem__)
+                  for p in land}
+    plains = {p for p in land if site_kinds[p] == "plain"}
+    terrain_cost = {"plain": 0, "waterfront": 0, "woodland": 2, "hills": 3, "mountain": 7}
+    street_penalties = {p: terrain_cost[site_kinds[p]] + relief[p] // 3
+                        + max(0, 4 - shore_distance.get(p, 4)) for p in road_cells}
 
     def add_road(kind, path, width, **details):
         crossed = [i for i, _ in groupby(map(region_at, path)) if i]
@@ -285,7 +316,7 @@ def plan_layout(heightmap, biome_map, water_mask=None, *, allow_bridge=False,
         wide = set()
         for point in path:
             pad = footprint(point, MAIN_ROAD_WIDTH)
-            if pad <= land and pad.isdisjoint(shore) and all(
+            if pad <= plains and all(
                     abs(height(p) - height(point)) <= 1 for p in pad):
                 wide.add(point)
 
@@ -316,13 +347,13 @@ def plan_layout(heightmap, biome_map, water_mask=None, *, allow_bridge=False,
         if (not cells <= land or not cells.isdisjoint(shore) or not cells.isdisjoint(occupied_plots)
                 or not cells.isdisjoint(occupied_roads) or not cells.isdisjoint(reserved)):
             return None
-        heights = [height(cell) for cell in cells]
-        if max(heights) - min(heights) > 2 or abs(height(entrance) - height(road_cell)) > 1:
+        if abs(height(entrance) - height(road_cell)) > 1:
             return None
-        return cells, entrance
+        limits = building_limits(cells, height, site_kinds, relief)
+        return (cells, entrance, limits) if limits else None
 
     def add_plot(kind, candidate, road_cell):
-        cells, entrance = candidate
+        cells, entrance, limits = candidate
         left = min(x for x, z in cells)
         right = max(x for x, z in cells) + 1
         top = min(z for x, z in cells)
@@ -335,6 +366,7 @@ def plan_layout(heightmap, biome_map, water_mask=None, *, allow_bridge=False,
             "road_access": road_cell,
             "entrance_height": height(entrance),
             "region": region_at(entrance),
+            "building_limits": limits,
         })
         occupied_plots.update(cells)
 
@@ -373,7 +405,7 @@ def plan_layout(heightmap, biome_map, water_mask=None, *, allow_bridge=False,
                         sites.append((candidate, access))
         return sites
 
-    crossings = bridge_options(shore, land, water, corridor, road_cells, height) if allow_bridge else ()
+    crossings = bridge_options(shore, land, water, corridor, road_cells, height, sea) if allow_bridge else ()
     root, active, links, bridge_plots = regional_network(
         regions, territories, corridor, height, street_penalties, crossings, branch_plots, footprint
     )
@@ -384,6 +416,10 @@ def plan_layout(heightmap, biome_map, water_mask=None, *, allow_bridge=False,
     centers = [hubs[root]] + [hubs[i] for i in sorted(active - {root})]
     town_land = set().union(*(territories[i] for i in active))
     home_land = town_land & corridor
+    if not links and len(home_land) == 1:
+        regions[root - 1]["status"] = "unconnected"
+        result["region_root"] = None
+        return result
     trunk_edges, trunk_points = set(), set()
 
     def add_trunk(path, narrow=False):
@@ -425,14 +461,37 @@ def plan_layout(heightmap, biome_map, water_mask=None, *, allow_bridge=False,
     def attach_portal(portal):
         number = region_at(portal)
         path, _ = route(portal, hubs[number], territories[number], height, street_penalties)
+        if len(path) == 1 and not trunk_points:
+            adjacent = min(p for p in neighbors(portal) if p in territories[number]
+                           and abs(height(p) - height(portal)) <= 1)
+            path = [portal, adjacent]
         join = next((i for i, p in enumerate(path) if p in trunk_points), len(path) - 1)
         add_trunk(path[:join + 1])
         return min((p for p in neighbors(portal) if p in occupied_roads and distance_to_edge(p) == 0),
                    default=portal)
 
     choices = home_land - set(centers) or home_land
-    entry = min(choices, key=lambda p: (distance_to_edge(p), distance(p, hubs[region_at(p)]), p))
-    entrance = attach_portal(entry)
+    if sea_surrounded:
+        landings = []
+        for bank in shore:
+            if not any(q in sea and abs(height(bank) - height(q)) <= 2 for q in neighbors(bank)):
+                continue
+            for p in neighbors(bank):
+                if p in home_land and abs(height(p) - height(bank)) <= 1:
+                    landings.append((relief[p], distance(p, hubs[region_at(p)]), p, bank))
+        if landings:
+            _, _, entry, entrance = min(landings)
+            attach_portal(entry)
+            destinations["coastal_landing"] = entrance
+            result["landscape"]["entrance_kind"] = "coastal_landing"
+        else:
+            entry = min(choices, key=lambda p: (distance(p, hubs[root]), p))
+            entrance = attach_portal(entry)
+            result["landscape"]["entrance_kind"] = "inland"
+    else:
+        entry = min(choices, key=lambda p: (distance_to_edge(p), distance(p, hubs[region_at(p)]), p))
+        entrance = attach_portal(entry)
+        result["landscape"]["entrance_kind"] = "map_edge" if distance_to_edge(entrance) == 0 else "inland"
     destinations["town_entrance"] = entrance
     if entry in edge and max(rows, cols) >= 60:
         def boundary_sides(point):
@@ -483,7 +542,7 @@ def plan_layout(heightmap, biome_map, water_mask=None, *, allow_bridge=False,
         for region in regions:
             i = region["id"]
             if i in active and region["terrain"] == "plain":
-                pending.extend(survey_blocks(i, hubs[i], territories[i], land, shore, height, region_at))
+                pending.extend(survey_blocks(i, hubs[i], territories[i], plains, shore, height, region_at))
         pending.sort(key=lambda block: (block[0], block[1][0]))
         grid_points, frontage, protected = set(), set(), set()
         served = {}
@@ -494,7 +553,7 @@ def plan_layout(heightmap, biome_map, water_mask=None, *, allow_bridge=False,
             for x in range(5, cols - 5, 8):
                 point = (x, z)
                 pad = footprint(point, 5)
-                if (point in town_land and pad <= land and pad.isdisjoint(shore)
+                if (point in town_land and relief[point] <= MAX_SITE_RELIEF and pad <= land and pad.isdisjoint(shore)
                         and max(map(height, pad)) - min(map(height, pad)) <= 2):
                     sites.add(point)
         reserved = set().union(*(footprint(p, ROAD_WIDTH) for p in occupied_plots))
@@ -688,6 +747,10 @@ def plan_layout(heightmap, biome_map, water_mask=None, *, allow_bridge=False,
     extend_service(served, vehicle_centers, corridor, height)
     coverage.update(connected_suitable_cells=len(corridor), served_cells=len(served),
                     served_percent=round(100 * len(served) / len(corridor), 1))
+    served_land = {}
+    extend_service(served_land, vehicle_centers, land, height)
+    coverage.update(served_dry_land_cells=len(served_land),
+                    served_dry_land_percent=round(100 * len(served_land) / len(land), 1))
     return result
 
 
@@ -707,27 +770,42 @@ def demo_terrain(kind="river"):
 
 
 def random_terrain(seed):
-    """Generate a reproducible synthetic terrain for testing without a saved world."""
+    """Generate one sea-framed island with a ridge, gentler lowlands and an inland lake."""
     rng = random.Random(seed)
     width = depth = 256
-    phase, second = rng.uniform(0, 2 * math.pi), rng.uniform(0, 2 * math.pi)
-    half_width = rng.randint(3, 6)
-    hills = [(rng.randrange(width), rng.randrange(depth), rng.randint(22, 46), rng.randint(10, 26))
-             for _ in range(6)]
-    forests = [(rng.randrange(width), rng.randrange(depth), rng.randint(25, 54)) for _ in range(5)]
+    cx, cz = (128 + rng.randint(-3, 3) for _ in range(2))
+    rx, rz = rng.randint(94, 99), rng.randint(90, 97)
+    phases = [rng.uniform(0, math.tau) for _ in range(4)]
+    orientation = rng.uniform(0, math.tau)
+    cos_a, sin_a = math.cos(orientation), math.sin(orientation)
+    hills = [(14, -18, 47, 42, rng.randint(32, 39)), (32, -3, 35, 41, 22),
+             (-34, -46, 29, 27, rng.randint(10, 16)), (48, 40, 30, 25, 9)]
+    forests = [(-37, 29, rng.randint(18, 30)), (28, 46, rng.randint(15, 24)),
+               (-49, -28, rng.randint(16, 24))]
+    lake_x, lake_z = rng.randint(-46, -36), rng.randint(-2, 7)
+    lake_rx, lake_rz = rng.randint(9, 14), rng.randint(6, 10)
     heights, biomes, mask = [], [], []
     for z in range(depth):
         h_row, b_row, w_row = [], [], []
-        river_x = width * (0.50 + 0.15 * math.sin(z / 62 + phase) + 0.05 * math.sin(z / 30 + second))
         for x in range(width):
-            bank = abs(x - river_x) - half_width
-            wet = bank <= 0
-            relief = sum(amp * max(0, 1 - ((x - cx) ** 2 + (z - cz) ** 2) / radius ** 2) ** 2
-                         for cx, cz, radius, amp in hills)
-            wooded = any((x - cx) ** 2 + (z - cz) ** 2 < r * r for cx, cz, r in forests)
-            h_row.append(62 if wet else 64 + round(relief * min(1, max(0, bank - 3) / 9)))
-            b_row.append("river" if wet else "forest" if wooded else "plains")
-            w_row.append(wet)
+            dx, dz = x - cx, z - cz
+            theta = math.atan2(dz / rz, dx / rx)
+            rim = (1 + .13 * math.sin(3 * theta + phases[0]) + .07 * math.cos(5 * theta + phases[1])
+                   + .035 * math.sin(8 * theta + phases[2]) + .022 * math.cos(11 * theta + phases[3]))
+            inland = (min(rim, 1.20) - math.hypot(dx / rx, dz / rz)) * min(rx, rz)
+            u, v = dx * cos_a + dz * sin_a, -dx * sin_a + dz * cos_a
+            lake = ((u - lake_x) / lake_rx) ** 2 + ((v - lake_z) / lake_rz) ** 2 < 1
+            if inland <= 0 or lake:
+                level, biome = 62, "ocean" if inland <= 0 else "lake"
+            else:
+                relief = sum(amp * max(0, 1 - ((u - a) / w) ** 2 - ((v - b) / d) ** 2) ** 2
+                             for a, b, w, d, amp in hills)
+                level = 63 + round(min(inland / 7, 2) + relief * min(1, inland / 12))
+                wooded = any((u - a) ** 2 + (v - b) ** 2 < r * r for a, b, r in forests)
+                biome = "stony_peaks" if level >= 91 else "forest" if wooded else "plains"
+            h_row.append(level)
+            b_row.append(biome)
+            w_row.append(inland <= 0 or lake)
         heights.append(h_row)
         biomes.append(b_row)
         mask.append(w_row)
@@ -738,6 +816,8 @@ def street_pixels(terrain, layout):
     """Draw the exact road widths and plot footprints into a standalone RGB PNG."""
     heights, biomes = terrain["heightmap"], terrain["biome_map"]
     wet = terrain.get("water_mask")
+    grid = layout.get("region_map")
+    mountains = {r["id"] for r in layout.get("regions", ()) if r["terrain"] == "mountain"}
     rows, cols = len(heights), len(heights[0])
     pixels = []
     for z, row in enumerate(heights):
@@ -751,6 +831,8 @@ def street_pixels(terrain, layout):
                 continue
             forest = any(word in biome for word in WOODED_BIOMES)
             base = (117, 151, 107) if forest else (165, 187, 143)
+            if grid and grid[z][x] in mountains:
+                base = AREA_COLORS["mountain"]
             shade = 4 * (row[max(0, x - 1)] - level) + 7 * (heights[max(0, z - 1)][x] - level)
             shade = max(-35, min(28, shade))
             colors.append(tuple(channel + shade for channel in base))
@@ -758,11 +840,12 @@ def street_pixels(terrain, layout):
 
     for plot in layout["plots"]:
         (left, top), _, (right, bottom), _ = plot["polygon"]
+        cap = plot.get("building_limits", {}).get("max_floors")
+        fill = LOT_COLORS.get(cap, (172, 190, 145))
         for z in range(top, bottom):
             for x in range(left, right):
                 border = x in (left, right - 1) or z in (top, bottom - 1)
-                tint = (204, 209, 162) if border else (172, 190, 145)
-                pixels[z][x] = tuple((a + 2 * b) // 3 for a, b in zip(pixels[z][x], tint))
+                pixels[z][x] = tuple((2 * a + b) // 3 for a, b in zip(fill, pixels[z][x])) if border else fill
 
     inks = {"waterfront_path": (247, 192, 63), "side_street": (224, 203, 166),
             "local_link": (224, 203, 166), "collector_street": (207, 128, 85),
@@ -788,13 +871,15 @@ def main():
     parser.add_argument("terrain", nargs="?", type=Path)
     parser.add_argument("--demo", choices=("river", "flat"), nargs="?", const="river",
                         help="Use the built-in river map or flat city map.")
-    parser.add_argument("--random-map", action="store_true", help="Generate a synthetic test terrain.")
+    parser.add_argument("--random-map", action="store_true", help="Generate a 256 by 256 island surrounded by sea.")
     parser.add_argument("--seed", type=int, help="Reproduce a --random-map terrain by seed.")
     parser.add_argument("--bridge", action="store_true", help="Plan a bridge if a suitable crossing exists.")
     parser.add_argument("--coverage", type=int, choices=range(1, 101), metavar="1-100",
                         default=DEFAULT_COVERAGE, help="Target percent of connected road-suitable land "
                         "within 12 walking blocks of a street (default: 85).")
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--save-terrain", type=Path, metavar="TERRAIN.json",
+                        help="Save the generated island or demo input for use with later stages.")
     parser.add_argument("--preview", type=Path, metavar="MAP.png",
                         help="Also write a top-down PNG you can open directly.")
     parser.add_argument("--stage-maps", type=Path, metavar="PLAN.svg",
@@ -810,9 +895,15 @@ def main():
         parser.error("Choose one terrain file, --demo, or --random-map.")
     if args.seed is not None and not args.random_map:
         parser.error("--seed applies to --random-map.")
+    if args.save_terrain:
+        others = (args.output, args.preview, args.stage_maps)
+        if args.terrain or args.save_terrain.suffix.lower() != ".json" or any(
+                p and p.resolve() == args.save_terrain.resolve() for p in others):
+            parser.error("--save-terrain needs a separate .json path and a generated map.")
     if args.random_map:
         seed = args.seed if args.seed is not None else random.SystemRandom().randrange(2**32)
         terrain = random_terrain(seed)
+        terrain["terrain_seed"] = seed
         print(f"Random terrain seed {seed}.")
     elif args.demo:
         terrain = demo_terrain(args.demo)
@@ -824,10 +915,11 @@ def main():
         terrain["heightmap"], terrain["biome_map"], terrain.get("water_mask"),
         allow_bridge=args.bridge, coverage_target=args.coverage,
     )
-    if args.random_map:
-        layout["terrain_seed"] = seed
-    if "origin_xz" in terrain:
-        layout["origin_xz"] = terrain["origin_xz"]
+    for key in ("terrain_seed", "origin_xz"):
+        if key in terrain:
+            layout[key] = terrain[key]
+    if args.save_terrain:
+        args.save_terrain.write_text(json.dumps(terrain, separators=(",", ":")) + "\n", encoding="utf-8")
     args.output.write_text(json.dumps(layout, indent=2) + "\n")
     if args.preview:
         write_preview(args.preview, terrain, layout)
@@ -841,6 +933,7 @@ def main():
     print(f"Street coverage {coverage['served_percent']}% "
           f"({coverage['served_cells']}/{coverage['connected_suitable_cells']} suitable cells, "
           f"target {coverage['target_percent']}%).")
+    print(f"Within the same walking distance of a street: {coverage['served_dry_land_percent']}% of all dry land.")
 
 
 if __name__ == "__main__":
