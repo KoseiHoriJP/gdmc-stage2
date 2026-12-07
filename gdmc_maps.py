@@ -1,0 +1,143 @@
+"""Dependency-free PNG and SVG output for the terrain-first road planner."""
+import base64
+import struct
+import zlib
+from html import escape
+
+AREA_COLORS = {"plain": (181, 204, 141), "woodland": (104, 151, 111),
+               "hills": (201, 162, 119), "waterfront": (145, 199, 181)}
+WATER = (70, 118, 147)
+
+
+def png_bytes(pixels, scale=1):
+    def chunk(kind, data):
+        return (struct.pack(">I", len(data)) + kind + data
+                + struct.pack(">I", zlib.crc32(kind + data)))
+
+    rows, cols = len(pixels), len(pixels[0])
+    scanlines = bytearray()
+    for row in pixels:
+        line = b"\0" + b"".join(bytes(color) * scale for color in row)
+        scanlines.extend(line * scale)
+    header = struct.pack(">IIBBBBB", cols * scale, rows * scale, 8, 2, 0, 0, 0)
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header)
+            + chunk(b"IDAT", zlib.compress(scanlines)) + chunk(b"IEND", b""))
+
+
+def region_pixels(grid, regions, heights):
+    palette = {r["id"]: AREA_COLORS[r["terrain"]] for r in regions}
+    pixels = []
+    for z, row in enumerate(grid):
+        colors = []
+        for x, number in enumerate(row):
+            if not number:
+                colors.append(WATER)
+                continue
+            base = palette[number]
+            light = 5 * (heights[z][max(0, x - 1)] - heights[z][x])
+            light += 6 * (heights[max(0, z - 1)][x] - heights[z][x])
+            shade = max(-24, min(20, light)) + (number % 3 - 1) * 5
+            border = (x and row[x - 1] not in (0, number)) or (z and grid[z - 1][x] not in (0, number))
+            if border:
+                colors.append(tuple((channel + 2 * 244) // 3 for channel in base))
+            else:
+                colors.append(tuple(channel + shade for channel in base))
+        pixels.append(colors)
+    return pixels
+
+
+def write_stage_maps(path, terrain, layout, streets):
+    """Make three registered views of the same input, with no external assets."""
+    grid, regions = layout["region_map"], layout["regions"]
+    links = layout["region_connections"]
+    width, depth = len(grid[0]), len(grid)
+    ground = region_pixels(grid, regions, terrain["heightmap"])
+    scale = min(444 / width, 444 / depth)
+    w, h = width * scale, depth * scale
+    top = 156
+    lower = top + h
+    total_height = int(lower + 161)
+    svg = [f'<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" '
+           f'width="1440" height="{total_height}" viewBox="0 0 1440 {total_height}" '
+           'font-family="DejaVu Sans, Arial, sans-serif">',
+           '<title>From terrain areas to a connected town</title>',
+           '<desc>Three views of the same Minecraft terrain. Land regions, chosen junctions and '
+           'crossings, and the final streets and paths are shown at the same scale.</desc>',
+           '<rect width="100%" height="100%" fill="#f8f7ef"/>']
+
+    def label(x, y, content, size=17, weight=400, color="#294a40", anchor="start"):
+        svg.append(f'<text x="{x:.2f}" y="{y:.2f}" fill="{color}" font-size="{size}" '
+                   f'font-weight="{weight}" text-anchor="{anchor}">{escape(str(content))}</text>')
+
+    def raster(pixels):
+        data = base64.b64encode(png_bytes(pixels, max(1, min(4, round(scale))))).decode("ascii")
+        return "data:image/png;base64," + data
+
+    areas_png, city_png = raster(ground), raster(streets)
+    reach = sum(r["junction_reachable"] for r in regions)
+    label(28, 49, "From terrain areas to a connected town", 35, 700, "#19382d")
+    label(29, 80, f"{width} × {depth} Minecraft blocks · Same terrain and orientation in all three views", 18)
+    headings = [("Terrain areas", "Terrain boundaries before road planning"),
+                ("Regional connections", "Junctions linked through selected crossings"),
+                ("Local streets and paths", "Full road widths and reachable plots")]
+    for index, (name, subtitle) in enumerate(headings):
+        left = 28 + index * 476
+        ox = left + (444 - w) / 2
+        label(left, 115, name, 22, 700, "#19382d")
+        label(left, 140, subtitle, 15)
+        svg.append(f'<image x="{ox:.2f}" y="{top}" width="{w:.2f}" height="{h:.2f}" '
+                   f'xlink:href="{city_png if index == 2 else areas_png}" image-rendering="pixelated"/>')
+        def xy(point):
+            return ox + (point[0] + 0.5) * scale, top + (point[1] + 0.5) * scale
+
+        if index == 1:
+            for link in links:
+                pts = " ".join(f"{x:.1f},{y:.1f}" for x, y in map(xy, link["centerline"]))
+                svg.append(f'<polyline points="{pts}" fill="none" stroke="#334e45" '
+                           'stroke-width="4.4" stroke-linejoin="round" stroke-linecap="round"/>')
+                svg.append(f'<polyline points="{pts}" fill="none" stroke="#fff8d7" '
+                           'stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>')
+            for link in links:
+                left_gate, right_gate = list(map(xy, link["gateways"]))
+                x = (left_gate[0] + right_gate[0]) / 2
+                y = (left_gate[1] + right_gate[1]) / 2
+                bridge = link["kind"] == "bridge"
+                color = "#a55e9d" if bridge else "#de9a48"
+                radius = 5 if bridge else 3.1
+                svg.append(f'<path d="M{x:.1f} {y-radius:.1f} l{radius} {radius} -{radius} {radius} '
+                           f'-{radius} -{radius} Z" fill="{color}" stroke="#473d30" stroke-width="1"/>')
+        if index < 2:
+            for region in regions:
+                if region["junction"] is None:
+                    continue
+                x, y = xy(region["junction"])
+                active = region["junction_reachable"]
+                svg.append(f'<g><title>{escape(region["name"])} · {region["status"]}</title>')
+                if index == 0:
+                    svg.append(f'<text x="{x:.1f}" y="{y+4:.1f}" text-anchor="middle" '
+                               'font-size="13" font-weight="700" fill="#183a30" stroke="#f7f5dd" '
+                               f'stroke-width="3" paint-order="stroke">{region["id"]}</text>')
+                else:
+                    svg.append(f'<circle cx="{x:.1f}" cy="{y:.1f}" r="4.4" stroke="#274537" '
+                               f'stroke-width="1.8" fill="{"#f7f3cc" if active else "#a5b5aa"}"/>')
+                svg.append('</g>')
+        svg.append(f'<rect x="{ox:.2f}" y="{top}" width="{w:.2f}" height="{h:.2f}" '
+                   'fill="none" stroke="#a9b9a8"/>')
+
+    bridges = sum(link["kind"] == "bridge" for link in links)
+    label(28, lower + 31, f"{len(regions)} land areas", 17, 700)
+    label(504, lower + 31, f"{len(links)} regional links · {bridges} bridge{'s' if bridges != 1 else ''}", 17, 700)
+    label(980, lower + 31, f"{reach} reachable junctions · {layout['coverage']['served_percent']}% street coverage", 17, 700)
+    legend = [("Plains", AREA_COLORS["plain"]), ("Woodland", AREA_COLORS["woodland"]),
+              ("Hills", AREA_COLORS["hills"]), ("Waterfront", AREA_COLORS["waterfront"]), ("Water", WATER)]
+    x = 28
+    for name, color in legend:
+        svg.append(f'<rect x="{x}" y="{lower+61}" width="16" height="12" fill="rgb{color}"/>')
+        label(x+23, lower+72, name, 15)
+        x += 112
+    label(28, lower + 104, "Regional map", 15, 700)
+    label(152, lower + 104, "Circles are junctions. Amber diamonds mark land crossings. Purple diamonds mark bridges.", 15)
+    label(28, lower + 133, "Street map", 15, 700)
+    label(152, lower + 133, "Cream main roads · orange collectors · tan local streets · yellow footpaths · purple bridge decks", 15)
+    svg.append('</svg>')
+    path.write_text("\n".join(svg), encoding="utf-8")
