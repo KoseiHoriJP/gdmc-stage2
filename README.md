@@ -2,6 +2,28 @@
 
 Stage 2 divides a Minecraft map into terrain regions, connects their junctions and grows local streets. The planner reads the actual ground height in every district. A high plateau can carry a level road. A short, steep bank can change a route even when every block is labeled plains.
 
+## Explore roads across the whole island
+
+On seed 42 the generator lays out 76 roads and paths across the island. The map opens with a trip from **Plains 12 to Woodland 7**. Both junctions are at Y 65. The blue route follows low ground along the western side of the island, while the purple route takes a shorter crossing that reaches Y 72.
+
+![Whole-island road map and elevation profiles of two real routes between the same junctions](examples/stage2_island_roads.png)
+
+| Trip along built roads | Distance | Total climb | Total descent | Terrain cost |
+|---|---:|---:|---:|---:|
+| Lowest terrain cost | 268 blocks | 1 block | 1 block | 280 |
+| Shortest distance | 250 blocks | 7 blocks | 7 blocks | 334 |
+
+[Open or download the interactive island example.](examples/stage2_island_roads.html) On macOS, you can generate it from the repository folder with the following command.
+
+```bash
+python3 gdmc_stage2.py --random-map --seed 42 --output layout_island.json \
+  --road-map island_roads.html && open island_roads.html
+```
+
+Select two connected junctions under **Region trip**. Both alternatives follow built vehicle roads, including approved bridge decks. When the shortest route also achieves the lowest terrain cost, the inspector reports that result. The initial view compares up to twelve widely separated junction pairs and opens the one that shows the largest terrain-cost saving among them. Every connected pair is available in the selectors.
+
+Choose **One road or path** or tap a road on the map to inspect its elevation. The slider follows the same point on the map and the profile, including along mountain footpaths. Road color shows the largest local height range in a window of up to four steps containing that part of the centerline. Level sections are dark green, one block of variation is orange, and two or more are magenta. The HTML file opens offline and works with `--demo`, random islands, and saved terrain files. On a single-region map you can inspect its individual roads and paths.
+
 ## Find a road between two points
 
 This example starts at **A (4, 15), Y 64**, and ends at **B (32, 15), Y 68**. Both routes have room for a three-block-wide road and climb four blocks in total. The straight line climbs all four in a row. A* chooses a 42-block route through a gentler part of the same slope.

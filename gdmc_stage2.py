@@ -6,6 +6,7 @@ Or:  python gdmc_stage2.py terrain.json --output layout.json
 Use --bridge to allow one crossing where both banks support a road.
 Use --coverage 90 to request wider coverage and --preview town.png for the street map.
 Use --stage-maps plan.svg for terrain areas, regional connections and the final town.
+Use --road-map roads.html to explore the elevation of the entire built network.
 Use --route X1 Z1 X2 Z2 to compare a proposed three-block-wide alignment on this map.
 
 Input JSON contains heightmap[z][x], biome_map[z][x], and optionally
@@ -994,7 +995,14 @@ def main():
                         help="Also write a top-down PNG you can open directly.")
     parser.add_argument("--stage-maps", type=Path, metavar="PLAN.svg",
                         help="Draw terrain regions, selected routes, and finished streets side by side.")
+    parser.add_argument("--road-map", type=Path, metavar="ROADS.html",
+                        help="Write an offline interactive map of every road and path, with elevation profiles.")
     args = parser.parse_args()
+    if args.road_map:
+        other_files = (args.terrain, args.output, args.save_terrain, args.stage_maps, args.preview)
+        if args.road_map.suffix.lower() != ".html" or any(
+                p and p.resolve() == args.road_map.resolve() for p in other_files):
+            parser.error("Use a separate .html file for --road-map.")
     if args.shortcut_budget is not None and args.shortcut_budget < 0:
         parser.error("--shortcut-budget must be nonnegative.")
     if args.stage_maps and (args.stage_maps.suffix.lower() != ".svg"
@@ -1038,6 +1046,9 @@ def main():
         write_preview(args.preview, terrain, layout)
     if args.stage_maps:
         write_stage_maps(args.stage_maps, terrain, layout, street_pixels(terrain, layout))
+    if args.road_map:
+        from gdmc_road_map import write_road_map
+        write_road_map(args.road_map, terrain, layout)
     reachable = sum(r["junction_reachable"] for r in layout["regions"])
     print(f"Terrain areas {len(layout['regions'])}, reachable junctions {reachable}, "
           f"regional connections {len(layout['region_connections'])}.")

@@ -1,0 +1,380 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>GDMC road map</title>
+<style>
+:root {color-scheme:light;--paper:#f7f6ef;--ink:#20382e;--muted:#4b6159;--line:#c9cfc1;--blue:#075d88;--flat:#34463c;--gentle:#ab570a;--steep:#97234c;font-family:Inter,"Helvetica Neue",Arial,sans-serif;color:var(--ink);background:var(--paper)}
+* {box-sizing:border-box}
+body {margin:0}
+main {max-width:1250px;margin:auto;padding:26px clamp(16px,3.5vw,48px) 28px}
+header {display:flex;align-items:end;justify-content:space-between;gap:20px;padding-bottom:18px;border-bottom:1px solid var(--line);margin-bottom:21px}
+h1,h2,p {margin:0}
+h1 {font:600 clamp(33px,4vw,52px)/1.03 "STIX Two Text",Georgia,serif;letter-spacing:-.04em}
+h2 {font-size:19px;letter-spacing:-.025em}
+header p {margin-top:7px;font-size:14px;color:var(--muted)}
+#counts {font-size:14px;line-height:1.45;text-align:right;color:var(--muted);white-space:nowrap}
+.columns {display:grid;grid-template-columns:minmax(0,1.58fr) minmax(295px,1fr);gap:clamp(18px,2.6vw,36px);align-items:start}
+.map-frame {aspect-ratio:1.15;position:relative;overflow:hidden;background:#a8c9d3;border:1px solid #92aeb2;border-radius:12px}
+#map {width:100%;height:100%;position:absolute;inset:0;display:block}
+.north {position:absolute;top:12px;right:13px;font-size:12px;font-weight:700;color:#294e55;pointer-events:none;letter-spacing:.05em}
+.legend {display:flex;flex-wrap:wrap;align-items:center;gap:8px 18px;margin-top:12px;font-size:13px}
+.legend strong {font-size:13px}
+.legend span {display:inline-flex;align-items:center;gap:6px}
+.swatch {display:inline-block;width:19px;border-top:4px solid;border-radius:1px}
+.flat {border-color:var(--flat)} .gentle {border-color:var(--gentle)} .steep {border-color:var(--steep)}
+.keyline {font-size:12px;color:var(--muted);line-height:1.5;margin-top:6px}
+.inspect {padding-top:1px;min-width:0}
+.switch {display:flex;gap:3px;background:#eaece2;padding:4px;border:1px solid var(--line);border-radius:9px;margin:12px 0 16px}
+.switch button {flex:1;padding:8px 4px;border-radius:6px;background:transparent;border:1px solid transparent;color:var(--muted);line-height:1.25;font-family:inherit;font-size:14px;font-weight:600;cursor:pointer}
+.switch button[aria-pressed=true] {color:var(--ink);background:#fffef9;border-color:#cbd0c4;box-shadow:0 1px 3px #24332915}
+.switch button:disabled {opacity:.54;cursor:default}
+.fields {display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.field {display:block;font-size:13px;font-weight:600;color:var(--muted);min-width:0}
+select {display:block;width:100%;min-height:39px;margin-top:5px;padding:7px 6px;border:1px solid #aab6a8;border-radius:6px;background:#fffef9;color:var(--ink);font:inherit;font-size:14px}
+.help {color:var(--muted);font-size:13px;line-height:1.45;margin-top:9px}
+.profile-block {margin-top:20px;padding-top:17px;border-top:1px solid var(--line)}
+.metrics {display:grid;grid-template-columns:1.1fr 1fr 1fr;gap:6px;margin:12px 0 7px}
+.metric dt {font-size:12px;color:var(--muted)}
+.metric dd {margin:4px 0 0;font-size:24px;font-weight:650;letter-spacing:-.04em;font-variant-numeric:tabular-nums}
+.metric dd small {font-size:12px;font-weight:500;letter-spacing:0}
+#profile {display:block;width:100%;max-height:142px;overflow:visible}
+.cursor {margin-top:6px;font-size:13px;color:var(--muted)}
+.cursor label {display:block;font-weight:600;margin-bottom:5px}
+input[type=range] {width:100%;margin:3px 0;accent-color:var(--blue)}
+output {color:var(--ink);font-size:12px;font-variant-numeric:tabular-nums}
+.highlight {display:flex;align-items:center;gap:7px;font-size:13px;color:var(--blue);margin:11px 0 0;cursor:pointer}
+.highlight input {accent-color:var(--blue);margin:0;width:15px;height:15px}
+.compare {margin:10px 0 0;padding:9px 11px;border-left:3px solid #a4b3b5;background:#edf0e8;font-size:12px;line-height:1.5;color:var(--muted)}
+.compare label {display:flex;gap:6px;align-items:center;color:#694064;cursor:pointer}
+.compare input {margin:0;accent-color:#79466f}
+#empty {font-size:14px;line-height:1.5;color:var(--muted);margin:12px 0}
+[hidden] {display:none!important}
+:focus-visible {outline:3px solid #1675a2;outline-offset:3px}
+@media(max-width:740px){main{padding:18px 14px 24px}header{align-items:start;margin-bottom:13px;padding-bottom:12px}h1{font-size:33px}header p,#counts{font-size:12px}#counts{white-space:normal;max-width:100px}.columns{grid-template-columns:1fr;gap:19px}.map-frame{aspect-ratio:1.15}.inspect{padding-top:15px;border-top:1px solid var(--line)}.legend{gap:6px 12px;margin-top:9px}.profile-block{margin-top:15px}select{font-size:16px}}
+</style>
+</head>
+<body>
+<main>
+<header><div><h1 id="title">Road map</h1><p id="mapMeta"></p></div><div id="counts"></div></header>
+<div class="columns">
+<section aria-label="Terrain and roads">
+  <div class="map-frame">
+    <svg id="map" role="group" aria-label="Roads and paths on the terrain, viewed from above"></svg>
+    <div class="north" aria-label="North is up">↑ N</div>
+  </div>
+  <div class="legend" aria-label="Road grade legend">
+    <strong>Height range within four steps</strong>
+    <span><i class="swatch flat"></i>Level</span><span><i class="swatch gentle"></i>1 block</span><span><i class="swatch steep"></i>2+ blocks</span>
+  </div>
+  <p class="keyline">Dashed lines are footpaths. Numbered dots are road junctions. <span id="groundRange"></span></p>
+</section>
+<section class="inspect" aria-label="Route inspector">
+  <h2>Explore the roads</h2>
+  <div class="switch" role="group" aria-label="What to inspect">
+    <button id="tripMode" type="button" aria-pressed="true">Region trip</button>
+    <button id="roadMode" type="button" aria-pressed="false">One road or path</button>
+  </div>
+  <div id="tripFields" class="fields">
+    <label class="field">From region<select id="from"></select></label>
+    <label class="field">To region<select id="to"></select></label>
+  </div>
+  <div id="roadFields" hidden>
+    <label class="field">Road or path<select id="road"></select></label>
+  </div>
+  <p class="help" id="help"></p>
+  <div id="comparison" class="compare" hidden>
+    <p id="compareText"></p>
+    <label id="compareLabel"><input id="showShortest" type="checkbox" checked>Show shortest route as a purple dashed line</label>
+  </div>
+  <p id="empty" role="status" hidden></p>
+  <section class="profile-block" id="details" aria-label="Selected route elevation">
+    <h2>Elevation profile</h2>
+    <dl class="metrics" aria-live="polite">
+      <div class="metric"><dt>Distance</dt><dd><span id="distance">0</span> <small>blocks</small></dd></div>
+      <div class="metric"><dt>Total climb</dt><dd><span id="climb">0</span> <small>blocks</small></dd></div>
+      <div class="metric"><dt>Total descent</dt><dd><span id="descent">0</span> <small>blocks</small></dd></div>
+    </dl>
+    <svg id="profile" viewBox="0 0 352 113" role="img" aria-label="Surface elevation by distance along the selected route"></svg>
+    <div class="cursor">
+      <label for="position">Move along the route</label>
+      <input id="position" type="range" min="0" max="0" value="0" step="1">
+      <output id="location" for="position"></output>
+    </div>
+    <label class="highlight"><input id="highlight" type="checkbox" checked>Highlight this route in blue</label>
+  </section>
+</section>
+</div></main>
+<script type="application/json" id="mapData">__ROAD_MAP_DATA__</script>
+<script>
+"use strict";
+const data = JSON.parse(document.getElementById("mapData").textContent);
+const el = id => document.getElementById(id);
+function svg(tag, attrs, parent, text) {
+  const item = document.createElementNS("http://www.w3.org/2000/svg", tag);
+  for (const [key, value] of Object.entries(attrs)) item.setAttribute(key, value);
+  if (text !== undefined) item.textContent = text;
+  parent.append(item);
+  return item;
+}
+function polyline(line) {
+  return line.map(i => (data.nodes[i][0]+0.5) + "," + (data.nodes[i][1]+0.5)).join(" ");
+}
+function roadName(road) {
+  const name = road.kind.replaceAll("_", " ");
+  return name.charAt(0).toUpperCase() + name.slice(1);
+}
+function option(select, value, label) { select.add(new Option(label, value)); }
+
+const title = data.island && data.regionCount ? "Island road map" : "Terrain road map";
+el("title").textContent = document.title = title;
+el("mapMeta").textContent = [data.width + " × " + data.depth + " blocks", data.seed == null ? "" : "Seed " + data.seed,
+  data.regionCount + (data.regionCount === 1 ? " terrain region" : " terrain regions")].filter(Boolean).join(" · ");
+el("counts").textContent = data.roads.length + " road and path segments";
+if (data.heightRange.length) el("groundRange").textContent = "Ground elevation Y " + data.heightRange.join("–") + ".";
+const map = el("map");
+map.setAttribute("viewBox", "0 0 " + data.width + " " + data.depth);
+svg("image", {x:0,y:0,width:data.width,height:data.depth,href:data.terrainImage,style:"image-rendering:pixelated"}, map);
+const common = {fill:"none","stroke-linecap":"round","stroke-linejoin":"round"};
+const halo = svg("polyline", {...common,stroke:"#087dab"}, map);
+const base = svg("g", common, map), grades = svg("g", common, map);
+const shortOverlay = svg("polyline", {...common,stroke:"#81466f","stroke-width":1.05,"stroke-dasharray":"2 1.4","pointer-events":"none"}, map);
+const hits = svg("g", {fill:"none",stroke:"transparent","pointer-events":"stroke",cursor:"pointer"}, map);
+const hubs = svg("g", {"pointer-events":"none"}, map);
+const marks = svg("g", {"pointer-events":"none"}, map);
+const scale = Math.max(data.width, data.depth) / 256;
+const colors = ["#34463c","#ab570a","#97234c"];
+for (const [i, road] of data.roads.entries()) {
+  const line = polyline(road.line), foot = road.width === 1;
+  const weight = foot ? .68 : road.width >= 5 ? 1.30 : 1.02;
+  svg("polyline", {points:line,stroke:"#f8f5d9","stroke-width":weight+.5}, base);
+  for (const [start, end, grade] of road.grades) {
+    const style = {points:polyline(road.line.slice(start,end+1)),stroke:colors[grade],"stroke-width":weight};
+    if (foot) {style["stroke-dasharray"]="1.1 0.65";style["stroke-linecap"]="butt";}
+    svg("polyline", style, grades);
+  }
+  const hit = svg("polyline", {points:line,"stroke-width":10,"vector-effect":"non-scaling-stroke","data-road":i}, hits);
+  svg("title", {}, hit, roadName(road) + " " + (i+1));
+  hit.addEventListener("click", () => { el("road").value=String(i); setMode("road"); });
+  option(el("road"),i,roadName(road) + " " + (i+1) + " · " + Math.max(0,road.line.length-1) + " steps");
+}
+for (const h of data.hubs) {
+  const [x,z] = data.nodes[h.node], cx=x+.5, cy=z+.5;
+  svg("circle", {cx,cy,r:2.55*scale,fill:"#fcfbec",stroke:"#263e33","stroke-width":.55*scale}, hubs);
+  svg("text", {x:cx,y:cy+.15*scale,"text-anchor":"middle","dominant-baseline":"central",
+    "font-size":3.15*scale,"font-weight":700,fill:"#263e33"}, hubs, h.region);
+}
+const neighbors = data.nodes.map(() => []);
+for (const [a,b,cost] of data.edges) {
+  neighbors[a].push([b,cost]); neighbors[b].push([a,cost]);
+}
+// Terrain costs were sampled on the full ground survey. Search only the existing vehicle edges.
+function cheapestTrip(start, goal, byDistance=false) {
+  const costs = new Float64Array(neighbors.length).fill(Infinity);
+  const ties = new Float64Array(neighbors.length).fill(Infinity);
+  const parent = new Int32Array(neighbors.length).fill(-1);
+  const heap = [];
+  function earlier(a,b) {
+    if (a[0] !== b[0]) return a[0] < b[0];
+    if (a[1] !== b[1]) return a[1] < b[1];
+    return a[2] < b[2];
+  }
+  function push(entry) {
+    let child=heap.length;
+    heap.push(entry);
+    while (child>0) {
+      const up=Math.floor((child-1)/2);
+      if (!earlier(entry,heap[up])) break;
+      heap[child]=heap[up];
+      child=up;
+    }
+    heap[child]=entry;
+  }
+  function pop() {
+    const best=heap[0], last=heap.pop();
+    if (heap.length) {
+      let i=0;
+      while (2*i+1 < heap.length) {
+        let child=2*i+1;
+        if (child+1<heap.length && earlier(heap[child+1],heap[child])) child++;
+        if (!earlier(heap[child],last)) break;
+        heap[i]=heap[child];
+        i=child;
+      }
+      heap[i]=last;
+    }
+    return best;
+  }
+  costs[start]=0; ties[start]=0;
+  push([0,0,start]);
+  while (heap.length) {
+    const [cost,tie,p]=pop();
+    if (cost !== costs[p] || tie !== ties[p]) continue;
+    if (p===goal) {
+      const line=[];
+      for (let node=p;node!==-1;node=parent[node]) line.push(node);
+      return {line:line.reverse(), terrainCost:byDistance ? tie : cost};
+    }
+    for (const [q,step] of neighbors[p]) {
+      const next=cost+(byDistance ? 1 : step), nextTie=tie+(byDistance ? step : 1);
+      if (next < costs[q] || (next === costs[q] && nextTie < ties[q])) {
+        costs[q]=next; ties[q]=nextTie;
+        parent[q]=p;
+        push([next,nextTie,q]);
+      }
+    }
+  }
+  return {line:[], terrainCost:Infinity};
+}
+const eligible = data.hubs.filter(h => data.hubs.some(j => j.group===h.group && j.node!==h.node));
+for (const h of eligible) option(el("from"),h.node,h.name);
+function updateDestinations(preferred) {
+  const from=eligible.find(h => h.node===Number(el("from").value));
+  el("to").replaceChildren();
+  if (!from) return;
+  for (const h of eligible) if (h.group===from.group && h.node!==from.node) option(el("to"),h.node,h.name);
+  if (Array.from(el("to").options).some(o => Number(o.value)===preferred)) el("to").value=String(preferred);
+}
+// Among a few widely spaced pairs, start with the largest demonstrated terrain saving.
+let firstPair=data.previewPairs[0], bestSaving=0;
+for (const pair of data.previewPairs) {
+  const graded=cheapestTrip(...pair), shortest=cheapestTrip(...pair,true);
+  const saving=shortest.terrainCost-graded.terrainCost;
+  if (saving>bestSaving) { firstPair=pair; bestSaving=saving; }
+}
+const canTrip = !!firstPair;
+el("tripMode").disabled=!canTrip;
+el("roadMode").disabled=!data.roads.length;
+if (canTrip) {el("from").value=String(firstPair[0]); updateDestinations(firstPair[1]);}
+
+let mode, current=[], alternative=[], screenPoints=[], chartCursor, mapCursor;
+function pin(node, label) {
+  const [x,z]=data.nodes[node], cx=x+.5, cy=z+.5, size=3.65*scale;
+  svg("circle", {cx,cy,r:size,fill:"#075d88",stroke:"#f8fbf4","stroke-width":.9*scale}, marks);
+  svg("text", {x:cx,y:cy+.13*scale,"text-anchor":"middle","dominant-baseline":"central",
+    fill:"white","font-size":4.5*scale,"font-weight":700}, marks,label);
+}
+function drawProfile(levels, otherLevels=[]) {
+  const profile=el("profile");
+  profile.replaceChildren();
+  const last=levels.length-1;
+  let low=levels[0], high=low;
+  for (const series of [levels,otherLevels]) {
+    for (const level of series) {low=Math.min(low,level); high=Math.max(high,level);}
+  }
+  const y=level => high===low ? 51 : 82-64*(level-low)/(high-low);
+  const longest=Math.max(1,last,otherLevels.length-1);
+  const point=(level,i) => [40 + 299*i/longest,y(level)];
+  screenPoints=levels.map(point);
+  const textStyle={fill:"#4b6159","font-size":11};
+  for (const level of new Set([low,high])) {
+    svg("path", {d:"M40 "+y(level)+"h299",stroke:"#c7cec2"},profile);
+    svg("text", {...textStyle,x:34,y:y(level)+3.7,"text-anchor":"end"},profile,"Y "+level);
+  }
+  if (otherLevels.length) {
+    const other=otherLevels.map(point);
+    svg("polyline", {points:other.map(p => p.join(",")).join(" "),fill:"none",stroke:"#81466f",
+      "stroke-width":1.8,"stroke-dasharray":"4 3"},profile);
+  }
+  svg("polyline", {points:screenPoints.map(p => p.join(",")).join(" "),fill:"none",stroke:"#075d88",
+    "stroke-width":2.35,"stroke-linejoin":"round"},profile);
+  const first=screenPoints[0], end=screenPoints[last];
+  for (const [x,yy] of [first,end]) svg("circle",{cx:x,cy:yy,r:2.9,fill:"#075d88"},profile);
+  svg("text", {...textStyle,x:40,y:105},profile,"A · 0");
+  svg("text", {...textStyle,x:339,y:105,"text-anchor":"end"},profile,"B · "+last+" blocks");
+  chartCursor=svg("g",{},profile);
+}
+function updatePosition() {
+  if (!current.length) return;
+  const i=Number(el("position").value), [x,z,y]=data.nodes[current[i]];
+  el("location").textContent="Block "+i+" of "+(current.length-1)+" · X "+x+" · Z "+z+" · Y "+y;
+  const [cx,cy]=screenPoints[i];
+  chartCursor.replaceChildren();
+  svg("path",{d:"M"+cx+" 14V85",fill:"none",stroke:"#40788c","stroke-width":.9,"stroke-dasharray":"2 3"},chartCursor);
+  svg("circle",{cx,cy,r:3.5,fill:"#197e9b",stroke:"white","stroke-width":1.2},chartCursor);
+  mapCursor.setAttribute("cx",x+.5);mapCursor.setAttribute("cy",z+.5);
+  mapCursor.style.display=i===0 || i===current.length-1 ? "none" : "";
+}
+function highlight() {
+  const on=el("highlight").checked;
+  halo.style.display=on ? "" : "none";
+  marks.style.display=on ? "" : "none";
+}
+function render() {
+  alternative=[];
+  el("comparison").hidden=true;
+  if (mode==="trip" && canTrip) {
+    const start=Number(el("from").value), end=Number(el("to").value);
+    const chosen=cheapestTrip(start,end), shortest=cheapestTrip(start,end,true);
+    current=chosen.line;
+    if (current.length) {
+      el("comparison").hidden=false;
+      if (chosen.terrainCost < shortest.terrainCost) {
+        alternative=shortest.line;
+        el("compareText").textContent="Terrain cost "+chosen.terrainCost+" on the selected route. The shortest route takes "+
+          (alternative.length-1)+" blocks at cost "+shortest.terrainCost+".";
+      } else {
+        el("compareText").textContent="The shortest route also achieves the lowest terrain cost ("+chosen.terrainCost+").";
+      }
+      el("compareLabel").hidden=!alternative.length;
+    }
+  } else {
+    current=data.roads.length ? data.roads[Number(el("road").value)].line : [];
+  }
+  el("details").hidden=!current.length;
+  el("empty").hidden=!!current.length;
+  marks.replaceChildren();halo.setAttribute("points",polyline(current));
+  if (!current.length) {
+    shortOverlay.setAttribute("points","");
+    el("empty").textContent=data.roads.length ? "These junctions have no connected vehicle route." :
+      "This terrain has no generated roads or paths.";
+    return;
+  }
+  // The blue halo sits below the grade colors so the road surface stays readable.
+  halo.setAttribute("stroke-width",Math.max(1.65,3.8*scale));
+  pin(current[0],"A");
+  if (current.length>1) pin(current[current.length-1],"B");
+  mapCursor=svg("circle",{r:2.6*scale,fill:"#0e83a7",stroke:"white","stroke-width":.9*scale},marks);
+  const levels=current.map(n=>data.nodes[n][2]);
+  let up=0, down=0;
+  for (let i=1;i<levels.length;i++) {
+    const delta=levels[i]-levels[i-1];
+    up+=Math.max(0,delta);down+=Math.max(0,-delta);
+  }
+  el("distance").textContent=levels.length-1;
+  el("climb").textContent=up;el("descent").textContent=down;
+  el("position").max=levels.length-1;el("position").value=0;
+  showComparison();highlight();
+}
+function showComparison() {
+  if (!current.length) return;
+  const other=el("showShortest").checked ? alternative : [];
+  shortOverlay.setAttribute("points",polyline(other));
+  drawProfile(current.map(n=>data.nodes[n][2]),other.map(n=>data.nodes[n][2]));
+  updatePosition();
+}
+function setMode(next) {
+  mode=next;
+  el("tripMode").setAttribute("aria-pressed",String(mode==="trip"));
+  el("roadMode").setAttribute("aria-pressed",String(mode==="road"));
+  el("tripFields").hidden=mode!=="trip";
+  el("roadFields").hidden=mode!=="road" || !data.roads.length;
+  el("help").textContent=mode==="trip" ?
+    "Follow the lowest-cost route along built vehicle roads. Tap any street or footpath to inspect it." :
+    data.roads.length ? (canTrip ? "Select a segment or tap it on the map to see its elevation." :
+    "Select a segment or tap it on the map. A region trip needs two connected road junctions.") : "";
+  render();
+}
+el("tripMode").addEventListener("click",()=>setMode("trip"));
+el("roadMode").addEventListener("click",()=>setMode("road"));
+el("from").addEventListener("change",()=>{ updateDestinations(Number(el("to").value));render(); });
+el("to").addEventListener("change",render);
+el("road").addEventListener("change",render);
+el("position").addEventListener("input",updatePosition);
+el("highlight").addEventListener("change",highlight);
+el("showShortest").addEventListener("change",showComparison);
+setMode(canTrip ? "trip" : "road");
+</script>
+</body>
+</html>
