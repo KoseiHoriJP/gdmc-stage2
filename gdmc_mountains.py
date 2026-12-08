@@ -1,8 +1,8 @@
 """Survey natural mountain benches and connect a usable lot on each reachable bench."""
-import heapq
 from typing import NamedTuple
 
 from gdmc_regions import area, neighbors
+from gdmc_routing import cost_field, trace
 
 
 class BenchPad(NamedTuple):
@@ -63,32 +63,6 @@ def scarce_bench_space(groups):
     return guarded
 
 
-def access_distances(sources, allowed, height, penalties, *, blocked=(), targets=None):
-    """Multi-source terrain-weighted Dijkstra, optionally stopping at the first frontage."""
-    costs = {p: 0 for p in sources if p in allowed and p not in blocked}
-    parents = dict.fromkeys(costs)
-    queue = [(0, p) for p in costs]
-    heapq.heapify(queue)
-    while queue:
-        cost, p = heapq.heappop(queue)
-        if cost != costs[p]:
-            continue
-        if targets is not None and p in targets:
-            return costs, parents, p
-        for q in neighbors(p):
-            if q not in allowed or q in blocked:
-                continue
-            rise = abs(height(q) - height(p))
-            if rise > 1:
-                continue
-            trial = cost + 1 + 6 * rise + penalties.get(q, 0)
-            if trial < costs.get(q, float("inf")):
-                costs[q] = trial
-                parents[q] = p
-                heapq.heappush(queue, (trial, q))
-    return costs, parents, None
-
-
 def frontages(pad, radius, height, costs):
     """A pedestrian arrives next to the doorway. A road arrives one half-width farther out."""
     x, z, w, d, _, _ = pad
@@ -103,16 +77,8 @@ def frontages(pad, radius, height, costs):
     return goals
 
 
-def trace(parents, end):
-    path = []
-    while end is not None:
-        path.append(end)
-        end = parents[end]
-    return path[::-1]
-
-
 def best_approach(pads, mode, field, height):
-    sources, allowed, penalties, costs, parents = field
+    sources, allowed, weights, costs, parents = field
     radius = int(mode == "road")
     ranked = []
     for pad in pads:
@@ -131,8 +97,8 @@ def best_approach(pads, mode, field, height):
         cost = costs[end]
         if not blocked.isdisjoint(path):
             # A shortest path on the open ground may cut through its own future building.
-            local_cost, local_parents, end = access_distances(
-                sources, allowed, height, penalties, blocked=blocked, targets=goals)
+            local_cost, local_parents, end = cost_field(
+                sources, allowed, weights, blocked=blocked, targets=goals)
             if end is None:
                 continue
             path, cost = trace(local_parents, end), local_cost[end]
@@ -142,7 +108,8 @@ def best_approach(pads, mode, field, height):
     return best
 
 
-def connect_benches(groups, land, road_cells, height, penalties, relief, roads, occupied_roads, occupied_plots, footprint):
+def connect_benches(groups, land, road_cells, height, road_weights, trail_weights, roads, occupied_roads,
+                    occupied_plots, footprint):
     """Yield actual sites in turn so each subsequent connection can reuse newly built routes."""
     fields = {}
     # Reuse reachability when several successive benches have no route to town.
@@ -157,13 +124,13 @@ def connect_benches(groups, land, road_cells, height, penalties, relief, roads, 
                     blocked = {q for p in occupied_plots for q in footprint(p, 3)}
                     allowed = road_cells - blocked
                     sources = {p for road in roads if road["width"] > 1 for p in road["centerline"]}
-                    terrain_cost = penalties
+                    weights = road_weights
                 else:
                     allowed = land - occupied_plots
                     sources = occupied_roads & allowed
-                    terrain_cost = {p: relief[p] // 6 for p in allowed}
-                costs, parents, _ = access_distances(sources, allowed, height, terrain_cost)
-                fields[mode] = sources, allowed, terrain_cost, costs, parents
+                    weights = trail_weights
+                costs, parents, _ = cost_field(sources, allowed, weights)
+                fields[mode] = sources, allowed, weights, costs, parents
             approach = best_approach(pads, mode, fields[mode], height)
             if approach:
                 _, pad, door, access, path = approach

@@ -52,13 +52,45 @@ def write_stage_maps(path, terrain, layout, streets):
     grid, regions = layout["region_map"], layout["regions"]
     links = layout["region_connections"]
     mountain_sites = layout.get("mountain_sites", [])
+    query = layout.get("requested_road", {})
+    profiles = []
+
+    def grade_details(grade, steps):
+        span, change = grade["grade_window_steps"], grade["max_window_rise_blocks"]
+        summary = f"{steps} steps · ascent {grade['ascent_blocks']} · descent {grade['descent_blocks']} (blocks)"
+        steepest = (f"{span}-step elevation change up to {change} block{'s' if change != 1 else ''}"
+                    if span else "Both endpoints share one block")
+        return summary, steepest
+
+    if query.get("status") == "found":
+        grade = query["elevation"]
+        profiles.append(("Requested road A to B", grade["surface_y"], "#175481",
+                         *grade_details(grade, query["length_blocks"]),
+                         "A", "B"))
+    else:
+        sloped = [link for link in links if link.get("elevation", {}).get("max_window_rise_blocks", 0)]
+        if sloped:
+            link = max(sloped, key=lambda l: (l["elevation"]["max_window_rise_blocks"],
+                       l["elevation"]["ascent_blocks"] + l["elevation"]["descent_blocks"]))
+            a, b = link["regions"]
+            grade = link["elevation"]
+            profiles.append((f"Regional road · areas {a} and {b}", grade["surface_y"], "#175481",
+                             *grade_details(grade, len(link["centerline"]) - 1),
+                             f"Area {a}", f"Area {b}"))
+        if mountain_sites:
+            site = max(mountain_sites, key=lambda s: (s["elevation_range_y"][1], s["length_blocks"]))
+            y = site["profile_y"]
+            low, high = site["elevation_range_y"]
+            profiles.append((f"Mountain {site['access_mode']} · area {site['region']}", y, "#9e2a5d",
+                             f"Approach from Y {y[0]} to Y {y[-1]} in {site['length_blocks']} steps.",
+                             f"Building footprint at Y {low}–{high} · one floor maximum", "Existing network", "Lot approach"))
     width, depth = len(grid[0]), len(grid)
     ground = region_pixels(grid, regions, terrain["heightmap"])
     scale = min(444 / width, 444 / depth)
     w, h = width * scale, depth * scale
     top = 156
     lower = top + h
-    total_height = int(lower + 177 + (109 if mountain_sites else 0))
+    total_height = int(lower + 177 + 109 * len(profiles))
     svg = [f'<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" '
            f'width="1440" height="{total_height}" viewBox="0 0 1440 {total_height}" '
            'font-family="DejaVu Sans, Arial, sans-serif">',
@@ -79,9 +111,16 @@ def write_stage_maps(path, terrain, layout, streets):
     reach = sum(r["junction_reachable"] for r in regions)
     label(28, 49, "From terrain areas to a connected town", 35, 700, "#19382d")
     label(29, 80, f"{width} × {depth} Minecraft blocks · Same terrain and orientation in all three views", 18)
+    street_subtitle = "Road widths and building limits on each plot"
+    if query.get("status") == "found":
+        street_subtitle = "Blue line shows the proposed road from A to B"
+    elif query.get("status") == "unsuitable_endpoint":
+        street_subtitle = "Requested endpoint lacks room for a road"
+    elif query.get("status") == "unreachable":
+        street_subtitle = "No drivable corridor joins the requested endpoints"
     headings = [("Terrain areas", "Terrain boundaries before road planning"),
                 ("Regional connections", "Junctions linked through selected crossings"),
-                ("Local streets and paths", "Road widths and building limits on each plot")]
+                ("Local streets and paths", street_subtitle)]
     for index, (name, subtitle) in enumerate(headings):
         left = 28 + index * 476
         ox = left + (444 - w) / 2
@@ -142,6 +181,17 @@ def write_stage_maps(path, terrain, layout, streets):
             lx, ly = xy(landing)
             svg.append(f'<g><title>Coastal landing</title><circle cx="{lx:.1f}" cy="{ly:.1f}" '
                        'r="5.6" fill="#16334b" stroke="white" stroke-width="2.5"/></g>')
+        if index == 2 and query.get("status") == "found":
+            points = " ".join(f"{x:.1f},{y:.1f}" for x, y in map(xy, query["centerline"]))
+            svg.append(f'<polyline points="{points}" fill="none" stroke="white" stroke-width="5"/>')
+            svg.append(f'<polyline points="{points}" fill="none" stroke="#175481" stroke-width="2.8"/>')
+            ends = [(query["start"], "A"), (query["goal"], "B")]
+            if query["start"] == query["goal"]:
+                ends = [(query["start"], "A/B")]
+            for p, name in ends:
+                x, y = xy(p)
+                svg.append(f'<circle cx="{x:.1f}" cy="{y:.1f}" r="7" fill="#175481" stroke="white"/>')
+                label(x, y+3.5, name, 10, 700, "white", anchor="middle")
         svg.append(f'<rect x="{ox:.2f}" y="{top}" width="{w:.2f}" height="{h:.2f}" '
                    'fill="none" stroke="#a9b9a8"/>')
 
@@ -178,14 +228,12 @@ def write_stage_maps(path, terrain, layout, streets):
         x = 152 + index * 205
         svg.append(f'<rect x="{x}" y="{lower+146}" width="16" height="13" fill="rgb{color}"/>')
         label(x+23, lower+158, f"{floors} floor{'s' if floors != 1 else ''} maximum", 15)
-    if mountain_sites:
-        site = max(mountain_sites, key=lambda s: (s["elevation_range_y"][1], s["length_blocks"]))
-        profile = site["profile_y"]
-        low, high = site["elevation_range_y"]
-        label(28, lower+204, f"Mountain {site['access_mode']} · area {site['region']}", 20, 700)
-        label(28, lower+232, f"Approach from Y {profile[0]} to Y {profile[-1]} in {site['length_blocks']} steps.", 16)
-        label(28, lower+258, f"Building footprint at Y {low}–{high} · one floor maximum", 16)
-        chart_x, chart_y, chart_w, chart_h = 635, lower+243, 690, 52
+    for row, (title, profile, color, detail, note, start_label, end_label) in enumerate(profiles):
+        offset = lower + 109 * row
+        label(28, offset+204, title, 20, 700)
+        label(28, offset+232, detail, 16)
+        label(28, offset+258, note, 16)
+        chart_x, chart_y, chart_w, chart_h = 635, offset+243, 690, 52
         floor, ceiling = min(profile), max(profile)
         for value in sorted({floor, ceiling}):
             y = chart_y - chart_h * (value-floor) / max(1, ceiling-floor)
@@ -194,13 +242,13 @@ def write_stage_maps(path, terrain, layout, streets):
         points = [(chart_x + chart_w*i/max(1, len(profile)-1),
                    chart_y - chart_h*(v-floor)/max(1, ceiling-floor)) for i, v in enumerate(profile)]
         line = " ".join(f"{x:.1f},{y:.1f}" for x, y in points)
-        svg.append(f'<polyline points="{line}" fill="none" stroke="#9e2a5d" stroke-width="2.7"/>')
+        svg.append(f'<polyline points="{line}" fill="none" stroke="{color}" stroke-width="2.7"/>')
         for x, y in (points[0], points[-1]):
-            svg.append(f'<circle cx="{x:.1f}" cy="{y:.1f}" r="3.5" fill="#9e2a5d"/>')
+            svg.append(f'<circle cx="{x:.1f}" cy="{y:.1f}" r="3.5" fill="{color}"/>')
         if len(profile) == 1:
-            label(chart_x, chart_y+23, "The existing road or path already reaches the lot.", 13)
+            label(chart_x, chart_y+23, "Start and arrival are at the same point.", 13)
         else:
-            label(chart_x, chart_y+23, "Existing network", 13)
-            label(chart_x+chart_w, chart_y+23, "Lot approach", 13, anchor="end")
+            label(chart_x, chart_y+23, start_label, 13)
+            label(chart_x+chart_w, chart_y+23, end_label, 13, anchor="end")
     svg.append('</svg>')
     path.write_text("\n".join(svg), encoding="utf-8")

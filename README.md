@@ -1,8 +1,27 @@
 # GDMC Stage 2 — Terrain regions and roads
 
-Stage 2 surveys a Minecraft terrain grid, connects its regions and finds buildable sites at different elevations. On the 256 × 256 island below, roads reach 13 area junctions from the west coast. A 57-block walking trail connects the central mountain's flat building site at Y 115–116. Teal links in the middle panel show regional shortcuts. The pink triangle marks the mountain lot, and the chart traces its approach one block at a time. [Open the island map at full size.](examples/stage2_island_plan.svg)
+Stage 2 divides a Minecraft map into terrain regions, connects their junctions and grows local streets. The planner reads the actual ground height in every district. A high plateau can carry a level road. A short, steep bank can change a route even when every block is labeled plains.
 
-![The same island shown as terrain areas, a junction network around the mountain, and streets with plots colored by building-height limit](examples/stage2_island_plan.png)
+## Find a road between two points
+
+This example starts at **A (4, 15), Y 64**, and ends at **B (32, 15), Y 68**. Both routes have room for a three-block-wide road and climb four blocks in total. The straight line climbs all four in a row. A* chooses a 42-block route through a gentler part of the same slope.
+
+![Overhead map of two routes on one plain and a graph of the ground height at every step](examples/stage2_elevation_routes.png)
+
+| Route on the lowland example | Length | Largest elevation change over four steps | Cost using the same terrain rules |
+|---|---:|---:|---:|
+| Straight across the bank | 28 blocks | 4 blocks | 92 |
+| Selected by A* | 42 blocks | 1 block | 66 |
+
+From the repository folder on macOS, run this to reproduce the example. The 35% coverage setting leaves both alignments open for the comparison.
+
+```bash
+python3 gdmc_stage2.py examples/lowland_terrace.json.gz --coverage 35 \
+  --route 4 15 32 15 --output layout.json --stage-maps grade.svg
+open grade.svg
+```
+
+On your own map, supply a terrain file and two local **X Z** coordinate pairs. The third panel of the SVG shows the proposed route in blue and its elevation profile below. The query finds the minimum-cost alignment across the full map, keeps a three-block road clear of existing plots, and uses an inland bridge only if the settlement has approved one. The proposal is returned separately so you can compare routes on the same settlement.
 
 ## Generate an island
 
@@ -13,12 +32,16 @@ python gdmc_stage2.py --random-map --seed 42 --save-terrain terrain_island.json 
   --output layout_island.json --stage-maps island.svg --preview streets.png
 ```
 
-Open `island.svg` in a browser to inspect all three stages. Omit `--seed 42` for a fresh island. The seed is saved with both JSON files. The terrain file and layout can go directly to the plot-cropping stage. A captured Minecraft map keeps its original shape and water. To run the flat demo or the small river example, use these commands.
+Open `island.svg` in a browser to inspect all three stages. On seed 42, vehicle roads reach 13 area junctions. A 57-block trail reaches a flat mountain site at Y 115–116. The middle panel shows regional links, and the charts below trace a regional road and the mountain approach. Omit `--seed 42` for a fresh island. The seed is saved with both JSON files. The terrain file and layout can go directly to the plot-cropping stage. A captured Minecraft map keeps its original shape and water. To run the flat demo or the small river example, use these commands.
 
 ```bash
 python gdmc_stage2.py --demo flat --output layout_flat.json --stage-maps flat.svg
 python gdmc_stage2.py examples/stage2_seed42_terrain.json --output layout_small.json
 ```
+
+![Island seed 42 from terrain survey through regional links to final streets, with two elevation profiles](examples/stage2_island_plan.png)
+
+[Open the full-size island plan.](examples/stage2_island_plan.svg)
 
 ## How the map becomes a street network
 
@@ -27,8 +50,8 @@ python gdmc_stage2.py examples/stage2_seed42_terrain.json --output layout_small.
 | 1. Survey the terrain | Read surface height, biome and water. Trace the sea from the boundary. Measure local relief and mark ground that can carry a three-block-wide road. |
 | 2. Draw the areas | Group adjacent dry cells by local relief, woodland and distance to water. Preserve water gaps and abrupt cliffs. Absorb tiny patches into neighboring areas and subdivide very large uniform tracts by walking distance. |
 | 3. Choose sites and junctions | Survey level mountain terraces and identify places with room for a single lot. Position each junction on its area's connected road-suitable ground and favor routes that leave those scarce lots clear. |
-| 4. Pick the connections | Connect neighboring districts through low-cost gateways. With `--bridge`, consider one inland crossing. Score each extra route by the travel distance it saves across all pairs of connected junctions per unit of new construction. |
-| 5. Route the main roads | A* routes within each area's terrain from its junction to the chosen gateway. Both sides of a land connection meet at adjacent cells. A bridge connects its two surveyed landings. Shared approaches are paved once. |
+| 4. Pick the connections | Connect neighboring districts through low-cost gateways. With `--bridge`, consider one inland crossing. Score each extra route by the terrain-adjusted travel cost it saves across all pairs of connected junctions per unit of new construction. |
+| 5. Route the main roads | A* compares distance, rises and falls, sustained grades and slopes across the road from each junction to its gateway. Both sides of a land connection meet at adjacent cells. A bridge connects its two surveyed landings. Shared approaches are paved once. |
 | 6. Connect the terraces and grow local streets | Give each reachable mountain terrace a road or walking trail. Plains districts grow street grids and waterfront districts can add paths along the bank. |
 | 7. Set building limits | Inspect the full footprint of each roadside lot and record its terrain, maximum floors and maximum height for the building stage. |
 | 8. Check the result | Walk from the town entrance along the finished roads. Report reachable junctions and how much of the island is within walking distance of a street. |
@@ -37,14 +60,14 @@ The five area types are plains, woodland, hills, mountains and waterfront. The s
 
 ### How much land the town serves
 
-The default target is 85% of connected road-suitable ground within **12 walking steps of a vehicle street centerline**. Each step moves one block horizontally with at most one block of rise or fall. A second measurement counts all dry ground, including narrow beaches and mountains, and allows the walk to use any walkable dry cell. On island seed 42, 20,238 of 22,190 connected road-suitable cells meet the first measure (91.2%). Across the whole island, 21,309 of 27,839 dry cells are within that walk (76.5%).
+The default target is 85% of connected road-suitable ground within **12 walking steps of a vehicle street centerline**. Each step moves one block horizontally with at most one block of rise or fall. A second measurement counts all dry ground, including narrow beaches and mountains, and allows the walk to use any walkable dry cell. On island seed 42, 20,593 of 22,190 connected road-suitable cells meet the first measure (92.8%). Across the whole island, 21,747 of 27,839 dry cells are within that walk (78.1%).
 
 | Terrain | Connected road-suitable ground served | Reachable junctions / areas | Plots |
 |---|---:|---:|---:|
-| Island, seed 42, 256 × 256 | 91.2% | 13 / 14 by road, 1 additional area by trail | 206 |
-| Saved Minecraft coast, 64 × 160 | 88.6% | 10 / 18 | 53 |
+| Island, seed 42, 256 × 256 | 92.8% | 13 / 14 by road, 1 additional area by trail | 230 |
+| Saved Minecraft coast, 64 × 160 | 89.0% | 10 / 18 | 60 |
 | Flat plains, 160 × 128 | 89.5% | 4 / 4 | 261 |
-| River and hills with a bridge, 256 × 256 | 91.4% | 23 / 23 | 694 |
+| River and hills with a bridge, 256 × 256 | 92.3% | 23 / 23 | 708 |
 
 [Earlier street-network comparison on flat and river terrain.](examples/stage2_city_layouts.png)
 
@@ -52,27 +75,30 @@ Use `--coverage 90` to request a larger service area. The planner finishes whole
 
 ### Choosing regional shortcuts
 
-The planner measures the shortest trip between every pair of road junctions on the routed centerlines. Shared sections count once. It tries each available neighboring-district connection, estimates the cost of its new segments from length, elevation changes and terrain, and chooses the greatest trip saving per construction unit. It recalculates after every addition. The default allows up to one shortcut per five connected districts, with one available for smaller networks. Each accepted link must save at least eight trip blocks across the network and at least its construction cost in trip blocks.
+First, the planner evaluates the accessible boundary crossings between each pair of neighboring areas. Both approaches and the crossing itself count toward the cost. It connects the reachable areas, then tries extra links and measures how much each would reduce the total terrain-adjusted cost of trips between all pairs of junctions. Shared road segments count once toward construction. The planner selects the greatest travel saving per unit of new construction and recalculates after each addition. Each selected shortcut must save at least eight travel-cost units and cover its construction cost. The default allows up to one shortcut per five connected districts, with one available for smaller networks.
 
-| Seed 42 on the same terrain and 13 road junctions | Mean trip across all 78 pairs | Longest trip | Unique regional centerline steps |
+| Same island seed 42 and same 13 junctions | Mean trip length across 78 pairs | Mean terrain cost across 78 pairs | Longest trip by distance |
 |---|---:|---:|---:|
-| Previous island planner | 163.7 | 309 | 671 |
-| Current planner | 151.1 | 284 | 750 |
+| Previous version | 151.1 blocks | 198.8 | 284 blocks |
+| Current version | 155.2 blocks | 193.2 | 282 blocks |
+
+Both networks were scored using the current grade rules. Lower terrain cost means the route requires less modeled effort across the ground. On this island, reaching that improvement adds about four blocks to the average trip. Each A* route minimizes its own score on the permitted terrain. Selecting a whole network with a fixed paving budget is a separate, greedy planning decision.
 
 Use `--shortcut-budget 76` to cap optional paving at 76 new centerline steps, or `--shortcut-budget 0` to keep just the required network. Street coverage is measured separately.
 
 ## How terrain changes the layout
 
 - **Flat land** supports blocks 16 deep and typically 15 to 21 wide between street centerlines. Some local streets end at T-junctions along the collectors. Main roads widen to five blocks where the ground supports the full footprint. Collectors connect the local grid to main roads. Local streets provide access to plots.
-- **Slopes and woodland** influence the routes. A* charges extra for changes in elevation, sharp turns, and wooded biomes. The planner surveys the connected terrain for complete blocks with gentle street grades and usable lot interiors. When the grid cannot extend into a gap, the planner looks for ground with room for plots and connects it with a collector street.
+- **Elevation in every area.** Each horizontal step costs one unit on level ground. A one-block rise or drop adds six units for a vehicle road. Continuing an incline in the direction being surveyed costs extra, as does a hillside falling away across the width of the road. Absolute height alone has no surcharge. A* breaks equal-cost ties by favoring fewer bends. Woodland clearing and work near the shore have separate construction costs.
+- **Local streets and paths.** A straight side of a proposed city block must be competitive with the cheapest usable route between its corners. Where a block does not fit, a collector can reach new ground by following a gentler approach. One-block footpaths use lighter slope penalties and can reach sites where a vehicle road does not fit.
 - **Sea and inland water.** On a sea-framed island, the entrance is a dry road landing beside the sea with a bank at most two blocks above or below the water surface. An island with cliff shores uses an inland entrance. The sea search starts at ocean-tagged frame water, or at the water perimeter on a fully surrounded map, and stops at named rivers and lakes. Roads and bridges avoid the sea. Inland water can receive one optional bridge up to 14 water blocks long when level landings and two far-bank plots fit. Narrow walking paths can follow the shore.
-- **Road width and slope.** Five-block main roads need a gentle plains footprint. Other drivable corridors use three blocks. A* favors routes with fewer elevation changes and lower surrounding relief. In rugged terrain with more than 15 blocks of sampled relief, a three-block road can use a locally level 3 × 3 footprint with at most one block of height variation.
+- **Road width and slope.** Five-block main roads need a gentle plains footprint. Other drivable corridors use three blocks. Road centerlines allow at most one block of rise or fall per step. In rugged terrain with more than 15 blocks of sampled relief, a three-block road can use a locally level 3 × 3 footprint with at most one block of height variation.
 
 ### Building on a mountain terrace
 
 The survey checks both orientations of a 5 × 6 lot. Its 30 ground blocks must vary by at most one block. The surrounding one-block border must also be dry, with at most two blocks of elevation change across the lot and border together. For a dedicated mountain site, the ground must belong to mountainous terrain and be eight or more blocks above the map's reference elevation or have a mountain biome. This keeps valley floors beside high cliffs out of the mountain-site count.
 
-Adjacent valid placements form a terrace. The planner seeks one lot per terrace, first trying three-block road access from the existing vehicle network. It then tries a one-block walking trail when only a pedestrian route fits. Both searches follow the actual heightmap, allowing at most one block of rise or fall per step, and keep the approach clear of the future building. A terrace with no walkable route can remain undeveloped. On island seed 7 a mountain lot at Y 110–111 has road access. On seed 42 the route climbs from Y 73 to Y 114 and meets the lot entrance one block higher.
+Adjacent valid placements form a terrace. The planner seeks one lot per terrace, first trying three-block road access from the existing vehicle network. It then tries a one-block walking trail when only a pedestrian route fits. Both searches follow the actual heightmap, allowing at most one block of rise or fall per step, and keep the approach clear of the future building. A terrace with no walkable route can remain undeveloped. On island seed 7 a mountain lot at Y 110–111 has road access. On seed 42 the route climbs from Y 72 to Y 114 and meets the lot entrance one block higher.
 
 ### What the building stage receives
 
@@ -98,7 +124,7 @@ python gdmc_stage2.py examples/terrain_256.json.gz --bridge \
 open "$HOME/Desktop/stage2_256.svg"
 ```
 
-The river terrain has 23 areas in both runs. With a bridge, 26 regional links connect all 23 junctions and the planner forms 35 grid blocks. Without a bridge, 16 junctions are reachable on the home bank. [Earlier river plan with its regional graph.](examples/stage2_region_plan.png)
+The river terrain has 23 areas in both runs. With a bridge, 26 regional links connect all 23 junctions and the planner forms 29 grid blocks. Without a bridge, 16 junctions are reachable on the home bank. [Earlier river plan with its regional graph.](examples/stage2_region_plan.png)
 
 ## Capture a saved Minecraft world
 
@@ -116,7 +142,7 @@ Replace `My World` and the four area values with the save name and coordinates y
 
 ### Reproduce the real-terrain test
 
-This 64 × 160-block crop from a public Java save produced 18 terrain areas and 24 road and path segments. Ten area junctions were reachable and the planner found 53 plots. The crop crosses `Z = 0`, so it exercises reading two adjacent region files. [Public source regions](https://github.com/MestreLion/mcworldlib/tree/f9d8970049e4894487d5711a94c29e63eabefbbc/data/New%20World/region)
+This 64 × 160-block crop from a public Java save produced 18 terrain areas and 22 road and path segments. Ten area junctions were reachable and the planner found 60 plots. The crop crosses `Z = 0`, so it exercises reading two adjacent region files. [Public source regions](https://github.com/MestreLion/mcworldlib/tree/f9d8970049e4894487d5711a94c29e63eabefbbc/data/New%20World/region)
 
 [Earlier comparison on the same saved Minecraft coastline.](examples/stage2_real_coast.png)
 
@@ -139,10 +165,12 @@ The legacy biome name lookup uses historical Java biome IDs. [Biome data](https:
 - **`region_map[z][x]`** contains the land area ID at each block, with zero for water.
 - **`regions`** gives each area's ID, name, terrain type, cell count, junction, planning status and measured junction reachability. A null junction means the area has no usable road site. An unconnected junction can remain on an isolated landmass. `region_root` identifies the starting area of the regional network.
 - **`region_connections`** records each linked pair of area IDs, its role (backbone or shortcut), its two gateways and its routed junction-to-junction centerline. Bridge links also include the deck centerline and elevation.
-- **`regional_metrics`** records the junction-pair count, mean trip on the backbone and completed regional network, longest completed trip, and unique centerline steps. Each optional link includes its added steps, estimated construction cost and total trip blocks saved when selected.
+- **`regional_metrics`** records the junction-pair count, mean trip on the backbone and completed regional network, longest completed trip, and unique centerline steps. The fields `mean_trip_blocks` and `mean_trip_cost` report length and terrain cost separately, with matching `backbone_mean_trip_*` values for the required network. Each shortcut includes its added steps, estimated construction cost, `trip_blocks_saved` and `travel_cost_saved` at selection time.
 - **`mountain_benches_surveyed`** counts terraces before access is decided. Each accepted entry in `mountain_sites` links to its plot ID, elevation range, access mode, actual centerline, per-step Y profile, boundary crossings and cumulative ascent and descent. A one-point approach means an existing road or path already reaches the lot.
 - **`regions[].access`** records `road`, `trail`, or null. The vehicle network keeps its own `junction_reachable` flag. Mountain trails are excluded from vehicle-street coverage.
 - **`roads`** records segment type, width, centerline and the land area IDs visited. Types include `main_street`, `collector_street`, `side_street`, `local_link`, `waterfront_path`, `mountain_road`, `mountain_trail` and `bridge`.
+- **`roads[].elevation` and `region_connections[].elevation`** include the ordered `surface_y` at each point, total `ascent_blocks` and `descent_blocks`, and the maximum absolute elevation difference across a four-step window (`max_window_rise_blocks`). Short routes use their available number of steps (`grade_window_steps`). Bridges use the deck surface.
+- **`requested_road`** appears with `--route`. A `found` result includes the proposed centerline, width, cost, length and elevation. An `unsuitable_endpoint` result lists which point lacks clearance. An `unreachable` result means both endpoints fit but no legal vehicle route connects them. The proposed alignment is excluded from the settlement's road and coverage totals.
 - **`city_blocks`** records the four street centerline corners and area ID of each completed rectangle.
 - **`plots`** records polygons, entrance area IDs, reachable entrances and `building_limits` for each plot. The right and bottom plot edges are exclusive.
 - **`landscape`** reports `surrounded_by_sea`, the number of sea cells, and the chosen entrance kind (`coastal_landing`, `map_edge`, `inland`, or null).

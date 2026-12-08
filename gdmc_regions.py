@@ -3,7 +3,9 @@ import heapq
 from collections import Counter, defaultdict, deque
 from math import ceil
 
-DIRECTIONS = ((1, 0), (-1, 0), (0, 1), (0, -1))
+from gdmc_routing import (DIRECTIONS, cost_field, distance, edge_key, neighbors, route,
+                          survey_edges, with_site_costs)
+
 TERRAIN_NAMES = {"plain": "Plains", "woodland": "Woodland", "hills": "Hills",
                  "mountain": "Mountains", "waterfront": "Waterfront"}
 WOODED_BIOMES = ("forest", "taiga", "jungle", "grove")
@@ -12,15 +14,6 @@ MOUNTAIN_BIOMES = ("mountain", "peak", "snowy_slopes")
 
 def area(x, z, width, depth):
     return {(i, j) for i in range(x, x + width) for j in range(z, z + depth)}
-
-
-def distance(a, b):
-    return abs(a[0] - b[0]) + abs(a[1] - b[1])
-
-
-def neighbors(point):
-    x, z = point
-    return ((x + dx, z + dz) for dx, dz in DIRECTIONS)
 
 
 def walk_distances(start, allowed, height, limit=None):
@@ -37,46 +30,6 @@ def walk_distances(start, allowed, height, limit=None):
                 steps[other] = steps[point] + 1
                 queue.append(other)
     return steps
-
-
-def route(start, goal, allowed, height, penalties=None):
-    """Find a terrain-aware A* route and its cost. An empty path is unreachable."""
-    if start not in allowed or goal not in allowed:
-        return [], 0
-
-    penalties = penalties or {}
-    initial = (start, -1)
-    remaining = distance(start, goal)
-    queue = [(remaining, remaining, 0, start, -1)]
-    costs = {initial: 0}
-    previous = {}
-    while queue:
-        _, _, cost, point, heading = heapq.heappop(queue)
-        state = (point, heading)
-        if cost != costs[state]:
-            continue
-        if point == goal:
-            path = [goal]
-            while state != initial:
-                state = previous[state]
-                path.append(state[0])
-            return path[::-1], cost
-
-        for direction, other in enumerate(neighbors(point)):
-            if other not in allowed:
-                continue
-            rise = abs(height(other) - height(point))
-            if rise > 1:
-                continue
-            turn = int(heading != -1 and direction != heading)
-            new_cost = cost + 1 + 6 * rise + turn + penalties.get(other, 0)
-            next_state = (other, direction)
-            if new_cost < costs.get(next_state, float("inf")):
-                costs[next_state] = new_cost
-                previous[next_state] = state
-                remaining = distance(other, goal)
-                heapq.heappush(queue, (new_cost + remaining, remaining, new_cost, other, direction))
-    return [], 0
 
 
 def terrain_patches(land, kinds, height):
@@ -266,36 +219,20 @@ def map_regions(rows, cols, land, height, kinds, road_cells, home):
     return grid, areas, territories
 
 
-def gateway_candidates(territories, hubs, height, penalties):
+def gateway_candidates(territories, hubs, weights):
     """Find the cheapest walkable boundary crossing for each neighboring pair."""
     owner = {p: i for i, cells in territories.items() for p in cells}
-    costs = {}
-    for number, cells in territories.items():
-        hub = hubs[number]
-        costs[hub] = 0
-        queue = [(0, hub)]
-        while queue:
-            cost, p = heapq.heappop(queue)
-            if cost != costs[p]:
-                continue
-            for q in neighbors(p):
-                if q not in cells:
-                    continue
-                rise = abs(height(p) - height(q))
-                trial = cost + 1 + 6 * rise + penalties.get(q, 0)
-                if rise <= 1 and trial < costs.get(q, float("inf")):
-                    costs[q] = trial
-                    heapq.heappush(queue, (trial, q))
+    costs, _, _ = cost_field(hubs.values(), owner, weights, region_at=owner.__getitem__)
 
     best = {}
     for (x, z), a in owner.items():
         p = (x, z)
         for q in ((x + 1, z), (x, z + 1)):
             b = owner.get(q)
-            if b is None or a == b or abs(height(p) - height(q)) > 1:
+            if b is None or a == b or (p, q) not in weights:
                 continue
             i, j, left, right = (a, b, p, q) if a < b else (b, a, q, p)
-            cost = costs[p] + costs[q] + 1 + 6 * abs(height(p) - height(q))
+            cost = costs[p] + costs[q] + weights[p, q]
             candidate = (cost, i, j, left, right)
             if (i, j) not in best or candidate < best[i, j]:
                 best[i, j] = candidate
@@ -323,8 +260,8 @@ def centerline_edges(links):
     return edges
 
 
-def trip_lengths(edges, hubs):
-    """Exact shortest horizontal trips on shared pavement, counting each hub pair once."""
+def trip_lengths(edges, hubs, weights=None):
+    """Exact shortest trips on shared pavement in blocks or terrain cost units."""
     hubs = [tuple(p) for p in hubs]
     adjacent = defaultdict(list)
     for a, b in edges:
@@ -334,11 +271,12 @@ def trip_lengths(edges, hubs):
     graph = defaultdict(list)
     for start in nodes:
         for p in adjacent[start]:
-            previous, steps = start, 1
+            previous = start
+            steps = weights[edge_key(start, p)] if weights is not None else 1
             while p not in nodes:
                 a, b = adjacent[p]
                 previous, p = p, b if a == previous else a
-                steps += 1
+                steps += weights[edge_key(previous, p)] if weights is not None else 1
             if p != start:
                 graph[start].append((p, steps))
 
@@ -359,31 +297,50 @@ def trip_lengths(edges, hubs):
     return trips
 
 
-def regional_metrics(links, hubs):
+def deck_weights(links, travel):
+    """A level bridge carries travelers at its deck elevation across all its edges."""
+    decks = [{"centerline": link["deck"]} for link in links if link.get("kind") == "bridge"]
+    return travel | dict.fromkeys(centerline_edges(decks), 1) if decks else travel
+
+
+def regional_metrics(links, hubs, travel=None):
     base = centerline_edges(link for link in links if link["role"] == "backbone")
     final = centerline_edges(links)
     before, after = trip_lengths(base, hubs), trip_lengths(final, hubs)
-    return {"road_junctions": len(hubs), "junction_pairs": len(after),
+    metrics = {"road_junctions": len(hubs), "junction_pairs": len(after),
             "backbone_steps": len(base), "built_steps": len(final),
             "backbone_mean_trip_blocks": round(sum(before) / max(1, len(before)), 1),
             "mean_trip_blocks": round(sum(after) / max(1, len(after)), 1),
             "longest_trip_blocks": max(after, default=0)}
+    if travel is not None:
+        weights = deck_weights(links, travel)
+        metrics["backbone_mean_trip_cost"] = round(sum(trip_lengths(base, hubs, weights)) / max(1, len(before)), 1)
+        metrics["mean_trip_cost"] = round(sum(trip_lengths(final, hubs, weights)) / max(1, len(after)), 1)
+    return metrics
 
 
-def choose_shortcuts(links, alternatives, hubs, height, penalties, budget=None):
-    """Spend the loop budget on the most trip distance saved per unit of new construction."""
+def choose_shortcuts(links, alternatives, hubs, height, penalties, budget=None, *, construction=None, travel=None):
+    """Spend the loop budget on the most terrain-weighted travel saved per construction unit."""
+    if not alternatives:
+        return
+    if travel is None:
+        land = {tuple(p) for link in links + alternatives for p in link["centerline"]}
+        travel, _ = survey_edges(land, height)
+    if construction is None:
+        construction = with_site_costs(travel, penalties)
+    travel = deck_weights(links, travel)
     built = centerline_edges(links)
     options = [(link, centerline_edges([link])) for link in alternatives]
-    total = sum(trip_lengths(built, hubs))
+    total = sum(trip_lengths(built, hubs, travel))
+    horizontal = sum(trip_lengths(built, hubs))
     for _ in range(max(1, len(hubs) // 5)):
         best, best_score = None, None
         for link, edges in options:
             added = edges - built
             if not added or (budget is not None and len(added) > budget):
                 continue
-            cost = sum(1 + 6 * abs(height(a) - height(b))
-                       + (penalties.get(a, 0) + penalties.get(b, 0)) // 2 for a, b in added)
-            saved = total - sum(trip_lengths(built | added, hubs))
+            cost = sum(construction[edge] for edge in added)
+            saved = total - sum(trip_lengths(built | added, hubs, travel))
             if saved < max(8, cost):
                 continue
             score = (saved / cost, saved, -len(added))
@@ -393,7 +350,10 @@ def choose_shortcuts(links, alternatives, hubs, height, penalties, budget=None):
         if best is None:
             break
         link, added, cost, saved = best
-        link.update(added_steps=len(added), construction_cost=cost, trip_blocks_saved=saved)
+        new_horizontal = sum(trip_lengths(built | added, hubs))
+        link.update(added_steps=len(added), construction_cost=cost, travel_cost_saved=saved,
+                    trip_blocks_saved=horizontal - new_horizontal)
+        horizontal = new_horizontal
         links.append(link)
         total -= saved
         built.update(added)
@@ -402,22 +362,22 @@ def choose_shortcuts(links, alternatives, hubs, height, penalties, budget=None):
         options = [(other, edges) for other, edges in options if other is not link]
 
 
-def regional_network(areas, territories, home, height, penalties, crossings, bridge_sites, footprint,
+def regional_network(areas, territories, home, height, construction, travel, crossings, bridge_sites, footprint,
                      shortcut_budget=None):
     """Select the region graph, then trace its edges from junction to gateway with A*."""
     hubs = {a["id"]: a["junction"] for a in areas if a["junction"] is not None}
-    candidates, costs, owner = gateway_candidates(territories, hubs, height, penalties)
+    candidates, costs, owner = gateway_candidates(territories, hubs, construction)
     home_ids = [i for i, hub in hubs.items() if hub in home]
     if not home_ids:
-        return None, set(), [], []
+        return None, set(), [], [], costs
     root = min(home_ids, key=lambda i: (-len(territories[i]), i))
     active, chosen = land_links(root, candidates)
 
     def trace(edges):
         result = []
         for (_, a, b, left, right), role in edges:
-            leg_a, _ = route(hubs[a], left, territories[a], height, penalties)
-            leg_b, _ = route(right, hubs[b], territories[b], height, penalties)
+            leg_a, _ = route(hubs[a], left, territories[a], height, weights=construction)
+            leg_b, _ = route(right, hubs[b], territories[b], height, weights=construction)
             result.append({"regions": [a, b], "kind": "land", "role": role,
                            "gateways": [left, right], "centerline": leg_a + leg_b})
         return result
@@ -434,7 +394,7 @@ def regional_network(areas, territories, home, height, penalties, crossings, bri
     sites = []
     far_networks = {}
     for _, left, right, a, b, deck, cells, deck_y, span in sorted(ranked, key=lambda c: c[:3]):
-        far_leg, _ = route(right, hubs[b], territories[b], height, penalties)
+        far_leg, _ = route(right, hubs[b], territories[b], height, weights=construction)
         if len(far_leg) < 7:
             continue
         if b not in far_networks:
@@ -449,7 +409,7 @@ def regional_network(areas, territories, home, height, penalties, crossings, bri
         if len(sites) < 2:
             sites = []
             continue
-        near_leg, _ = route(hubs[a], left, territories[a], height, penalties)
+        near_leg, _ = route(hubs[a], left, territories[a], height, weights=construction)
         links.append({"regions": [a, b], "kind": "bridge", "role": "backbone",
                       "gateways": [left, right], "deck": deck, "deck_y": deck_y, "water_span": span,
                       "centerline": near_leg[:-1] + deck + far_leg[1:]})
@@ -466,11 +426,12 @@ def regional_network(areas, territories, home, height, penalties, crossings, bri
     if sites:
         reserved = {q for (cells, _, _), _ in sites for p in cells for q in footprint(p, 5)}
         alternatives = [link for link in alternatives if reserved.isdisjoint(link["centerline"])]
-    choose_shortcuts(links, alternatives, [hubs[i] for i in sorted(active)], height, penalties, shortcut_budget)
+    choose_shortcuts(links, alternatives, [hubs[i] for i in sorted(active)], height, {}, shortcut_budget,
+                     construction=construction, travel=travel)
 
     for area in areas:
         if area["id"] in active:
             area["status"] = "connected"
     for i, link in enumerate(links, 1):
         link["id"] = i
-    return root, active, links, sites
+    return root, active, links, sites, costs

@@ -6,6 +6,7 @@ Or:  python gdmc_stage2.py terrain.json --output layout.json
 Use --bridge to allow one crossing where both banks support a road.
 Use --coverage 90 to request wider coverage and --preview town.png for the street map.
 Use --stage-maps plan.svg for terrain areas, regional connections and the final town.
+Use --route X1 Z1 X2 Z2 to compare a proposed three-block-wide alignment on this map.
 
 Input JSON contains heightmap[z][x], biome_map[z][x], and optionally
 water_mask[z][x]. Supply the mask for accurate shorelines because a river
@@ -22,12 +23,13 @@ from collections import deque
 from itertools import combinations, groupby
 from pathlib import Path
 
-
 from gdmc_maps import AREA_COLORS, LOT_COLORS, png_bytes, write_stage_maps
 from gdmc_mountains import connect_benches, scarce_bench_space, survey_benches
 from gdmc_regions import (DIRECTIONS, MOUNTAIN_BIOMES, WOODED_BIOMES, area, distance, identify_sea,
                           map_regions, neighbors, reference_elevation, regional_metrics, regional_network,
                           route, survey_terrain, walk_distances)
+from gdmc_routing import cost_field, edge_key, elevation_profile, path_cost, survey_edges, trace, with_site_costs
+
 ROAD_WIDTH = 3
 MAIN_ROAD_WIDTH = 5
 BLOCK_WIDTH, BLOCK_DEPTH = 18, 16
@@ -79,17 +81,16 @@ def extend_service(distances, streets, corridor, height):
                 queue.append(other)
 
 
-def nearest_streets(streets, corridor, height, region_at):
-    """Find the nearest connected street on the same side of terrain barriers."""
+def nearest_streets(streets, corridor, region_at, weights):
+    """Find the cheapest connected street to reach on the same side of district barriers."""
     nearest = {p: p for p in sorted(streets) if p in corridor}
-    queue = deque(nearest)
-    while queue:
-        point = queue.popleft()
-        for other in neighbors(point):
-            if (other in corridor and other not in nearest and region_at(other) == region_at(point)
-                    and abs(height(other) - height(point)) <= 1):
-                nearest[other] = nearest[point]
-                queue.append(other)
+    _, parents, _ = cost_field(nearest, corridor, weights, region_at=region_at)
+    for point in parents:
+        chain = []
+        while point not in nearest:
+            chain.append(point)
+            point = parents[point]
+        nearest.update(dict.fromkeys(chain, nearest[point]))
     return nearest
 
 
@@ -132,7 +133,7 @@ def bridge_options(shore, land, water, corridor, road_cells, height, sea):
                 yield path, cells, deck_y, span
 
 
-def survey_blocks(number, hub, territory, plains, shore, height, region_at):
+def survey_blocks(number, hub, territory, plains, shore, height, region_at, weights):
     """Find complete street blocks with walkable perimeters and usable lot interiors."""
     # Anchor a separate street grid at the junction of each plains region.
     origin_x, origin_z = hub
@@ -145,6 +146,19 @@ def survey_blocks(number, hub, territory, plains, shore, height, region_at):
         if (axis - origin_x) // BLOCK_WIDTH % 2 == 0:
             return axis
         return axis + (3 if row % 2 else -3)
+
+    surveyed_sides = {}
+
+    def follows_ground(side):
+        key = tuple(sorted((side[0], side[-1])))
+        if key not in surveyed_sides:
+            direct = path_cost(side, weights)
+            lower_bound = len(side) - 1 + 6 * abs(height(key[0]) - height(key[1]))
+            best = lower_bound
+            if direct > lower_bound:
+                _, best = route(*key, territory, height, weights=weights)
+            surveyed_sides[key] = direct == best
+        return surveyed_sides[key]
 
     pending = []
     for z in range(start_z, max_z - BLOCK_DEPTH + 1, BLOCK_DEPTH):
@@ -177,6 +191,8 @@ def survey_blocks(number, hub, territory, plains, shore, height, region_at):
                         for z0 in (z + 2, bottom - 7)]
             if sum(max(map(height, pad)) - min(map(height, pad)) <= 2 for pad in lot_pads) < 2:
                 continue
+            if not all(follows_ground(side) for side in sides):
+                continue
             street_zone = set().union(*(footprint(p, ROAD_WIDTH) for p in perimeter))
             inside = area(left + 3, z + 3, right - left - 5, BLOCK_DEPTH - 5)
             priority = distance((mid_x, mid_z), hub)
@@ -203,8 +219,31 @@ def building_limits(cells, height, kinds, relief, *, surveyed_bench=False):
             "max_floors": floors, "max_height_blocks": blocks}
 
 
+def requested_road(endpoints, road_cells, weights, links, occupied_plots, surface_height):
+    """Find a three-wide alignment anywhere on the map while respecting final lots and decks."""
+    start, goal = map(tuple, endpoints)
+    allowed = road_cells.copy()
+    decks = [link["deck"] for link in links if link["kind"] == "bridge"]
+    if decks:
+        # Shore and water deck cells can be entered only along the surveyed bridge.
+        weights = {edge: cost for edge, cost in weights.items() if edge[0] in allowed and edge[1] in allowed}
+        for deck in decks:
+            allowed.update(deck)
+            weights.update({edge_key(a, b): 1 for a, b in zip(deck, deck[1:])})
+    allowed.difference_update(q for p in occupied_plots for q in footprint(p, ROAD_WIDTH))
+    answer = {"start": start, "goal": goal, "width": ROAD_WIDTH, "centerline": []}
+    blocked = [label for label, p in (("start", start), ("goal", goal)) if p not in allowed]
+    if blocked:
+        return dict(answer, status="unsuitable_endpoint", blocked_endpoints=blocked)
+    path, cost = route(start, goal, allowed, surface_height, weights=weights)
+    if not path:
+        return dict(answer, status="unreachable")
+    return dict(answer, status="found", centerline=path, length_blocks=len(path) - 1,
+                cost=cost, elevation=elevation_profile(path, surface_height))
+
+
 def plan_layout(heightmap, biome_map, water_mask=None, *, allow_bridge=False,
-                coverage_target=DEFAULT_COVERAGE, shortcut_budget=None):
+                coverage_target=DEFAULT_COVERAGE, shortcut_budget=None, route_between=None):
     """Return road segments, buildable plots, and selected road destinations."""
     if not 0 < coverage_target <= 100:
         raise ValueError("Coverage must be greater than zero and at most 100 percent.")
@@ -247,7 +286,7 @@ def plan_layout(heightmap, biome_map, water_mask=None, *, allow_bridge=False,
     bridge_deck = {}
     destinations = {}
     result = {"roads": roads, "plots": plots, "destinations": destinations, "city_blocks": city_blocks}
-    result.update(mountain_sites=[], mountain_benches_surveyed=0, regional_metrics=regional_metrics([], []))
+    result.update(mountain_sites=[], mountain_benches_surveyed=0, regional_metrics=regional_metrics([], [], {}))
     result["landscape"] = {"surrounded_by_sea": sea_surrounded, "sea_cells": len(sea),
                            "entrance_kind": None, "reference_y": datum}
 
@@ -310,16 +349,27 @@ def plan_layout(heightmap, biome_map, water_mask=None, *, allow_bridge=False,
                        and (height(p) >= datum + 8 or any(word in biome(p) for word in MOUNTAIN_BIOMES))}
     benches = survey_benches(land, mountain_ground, height)
     result["mountain_benches_surveyed"] = len(benches)
-    if len(corridor) < 2:
+    if len(corridor) < 2 and route_between is None:
         return result
     plains = {p for p in land if site_kinds[p] == "plain"}
-    terrain_cost = {"plain": 0, "waterfront": 0, "woodland": 2, "hills": 3, "mountain": 7}
-    street_penalties = {p: terrain_cost[site_kinds[p]] + relief[p] // 3
+    travel, foot_weights = survey_edges(land, height)
+    street_penalties = {p: 2 * any(word in biome(p) for word in WOODED_BIOMES)
                         + max(0, 4 - shore_distance.get(p, 4)) for p in road_cells}
+    street_weights = with_site_costs(travel, street_penalties)
+
+    def finish():
+        if route_between is not None:
+            result["requested_road"] = requested_road(route_between, road_cells, street_weights,
+                                                     result["region_connections"], occupied_plots, road_height)
+        return result
+
+    if len(corridor) < 2:
+        return finish()
     guarded = scarce_bench_space(benches)
     regional_penalties = street_penalties.copy()
     for p in guarded & road_cells:
         regional_penalties[p] += 50
+    regional_weights = with_site_costs(travel, regional_penalties) if guarded else street_weights
     for region in regions:
         hub = region["junction"]
         if hub in guarded:
@@ -329,7 +379,9 @@ def plan_layout(heightmap, biome_map, water_mask=None, *, allow_bridge=False,
 
     def add_road(kind, path, width, **details):
         crossed = [i for i, _ in groupby(map(region_at, path)) if i]
-        roads.append({"type": kind, "width": width, "centerline": path, "regions": crossed, **details})
+        surface = (lambda p: details["deck_y"]) if kind == "bridge" else height
+        roads.append({"type": kind, "width": width, "centerline": path, "regions": crossed,
+                      "elevation": elevation_profile(path, surface), **details})
         for point in path:
             occupied_roads.update(footprint(point, width))
 
@@ -400,16 +452,17 @@ def plan_layout(heightmap, biome_map, water_mask=None, *, allow_bridge=False,
             return []
         left, right = sorted((start[0], end[0]))
         top, bottom = sorted((start[1], end[1]))
+        margin = max(4, min(12, distance(start, end) // 2 + 2))
         allowed = {
             (x, z)
-            for x in range(left - 3, right + 4)
-            for z in range(top - 3, bottom + 4)
+            for x in range(left - margin, right + margin + 1)
+            for z in range(top - margin, bottom + margin + 1)
             if (x, z) in territories[number]
             and footprint((x, z), ROAD_WIDTH).isdisjoint(occupied_plots)
             and ((x, z) not in occupied_roads
                  or min(distance((x, z), start), distance((x, z), end)) <= 1)
         }
-        path, _ = route(start, end, allowed, height, street_penalties)
+        path, _ = route(start, end, allowed, height, weights=street_weights)
         return path
 
     def branch_plots(path, extra_reserved=()):
@@ -429,13 +482,13 @@ def plan_layout(heightmap, biome_map, water_mask=None, *, allow_bridge=False,
         return sites
 
     crossings = bridge_options(shore, land, water, corridor, road_cells, height, sea) if allow_bridge else ()
-    root, active, links, bridge_plots = regional_network(
-        regions, territories, corridor, height, regional_penalties, crossings, branch_plots, footprint,
-        shortcut_budget
+    root, active, links, bridge_plots, hub_costs = regional_network(
+        regions, territories, corridor, height, regional_weights, travel, crossings, branch_plots,
+        footprint, shortcut_budget
     )
     result.update(region_root=root, region_connections=links)
     if root is None:
-        return result
+        return finish()
     hubs = {r["id"]: r["junction"] for r in regions if r["id"] in active}
     centers = [hubs[root]] + [hubs[i] for i in sorted(active - {root})]
     town_land = set().union(*(territories[i] for i in active))
@@ -443,7 +496,7 @@ def plan_layout(heightmap, biome_map, water_mask=None, *, allow_bridge=False,
     if not links and len(home_land) == 1:
         regions[root - 1]["status"] = "unconnected"
         result["region_root"] = None
-        return result
+        return finish()
     trunk_edges, trunk_points = set(), set()
 
     def add_trunk(path, narrow=False):
@@ -484,7 +537,7 @@ def plan_layout(heightmap, biome_map, water_mask=None, *, allow_bridge=False,
     # Attach entrances within their own region. Neighboring regions meet at the selected gates.
     def attach_portal(portal):
         number = region_at(portal)
-        path, _ = route(portal, hubs[number], territories[number], height, regional_penalties)
+        path, _ = route(portal, hubs[number], territories[number], height, weights=regional_weights)
         if len(path) == 1 and not trunk_points:
             adjacent = min(p for p in neighbors(portal) if p in territories[number]
                            and abs(height(p) - height(portal)) <= 1)
@@ -502,7 +555,7 @@ def plan_layout(heightmap, biome_map, water_mask=None, *, allow_bridge=False,
                 continue
             for p in neighbors(bank):
                 if p in home_land and abs(height(p) - height(bank)) <= 1:
-                    landings.append((relief[p], distance(p, hubs[region_at(p)]), p, bank))
+                    landings.append((hub_costs[p] + 2 * relief[p], relief[p], p, bank))
         if landings:
             _, _, entry, entrance = min(landings)
             attach_portal(entry)
@@ -513,7 +566,7 @@ def plan_layout(heightmap, biome_map, water_mask=None, *, allow_bridge=False,
             entrance = attach_portal(entry)
             result["landscape"]["entrance_kind"] = "inland"
     else:
-        entry = min(choices, key=lambda p: (distance_to_edge(p), distance(p, hubs[region_at(p)]), p))
+        entry = min(choices, key=lambda p: (distance_to_edge(p), hub_costs[p], p))
         entrance = attach_portal(entry)
         result["landscape"]["entrance_kind"] = "map_edge" if distance_to_edge(entrance) == 0 else "inland"
     destinations["town_entrance"] = entrance
@@ -525,16 +578,18 @@ def plan_layout(heightmap, biome_map, water_mask=None, *, allow_bridge=False,
         portals = [p for p in edge & home_land if boundary_sides(p).isdisjoint(boundary_sides(entry))
                    and distance(p, entry) >= max(28, max(cols, rows) // 3)]
         if portals:
-            portal = min(portals, key=lambda p: (distance(p, hubs[region_at(p)])
+            portal = min(portals, key=lambda p: (hub_costs[p]
                          - min(distance(p, entry), max(cols, rows)) // 3, p))
             destinations["town_exit"] = attach_portal(portal)
 
     for candidate, access in bridge_plots:
         add_plot("house", candidate, access)
 
-    result["regional_metrics"] = regional_metrics(links, [hubs[i] for i in sorted(active)])
+    result["regional_metrics"] = regional_metrics(links, [hubs[i] for i in sorted(active)], travel)
+    for link in links:
+        link["elevation"] = elevation_profile(link["centerline"], road_height)
     for mode, pad, door, access, path in connect_benches(
-            benches, land, road_cells, height, street_penalties, relief,
+            benches, land, road_cells, height, street_weights, foot_weights,
             roads, occupied_roads, occupied_plots, footprint):
         cells = area(*pad[:4])
         limits = building_limits(cells, height, site_kinds, relief, surveyed_bench=True)
@@ -589,7 +644,8 @@ def plan_layout(heightmap, biome_map, water_mask=None, *, allow_bridge=False,
         for region in regions:
             i = region["id"]
             if i in active and region["terrain"] == "plain":
-                pending.extend(survey_blocks(i, hubs[i], territories[i], plains, shore, height, region_at))
+                pending.extend(survey_blocks(i, hubs[i], territories[i], plains, shore, height,
+                                             region_at, street_weights))
         pending.sort(key=lambda block: (block[0], block[1][0]))
         grid_points, frontage, protected = set(), set(), set()
         served = {}
@@ -643,7 +699,7 @@ def plan_layout(heightmap, biome_map, water_mask=None, *, allow_bridge=False,
             if not sites:
                 break
             open_land = town_land - reserved
-            nearest = nearest_streets(street_points, open_land, height, region_at)
+            nearest = nearest_streets(street_points, open_land, region_at, street_weights)
             sites.intersection_update(nearest)
 
             def site_priority(point):
@@ -656,7 +712,7 @@ def plan_layout(heightmap, biome_map, water_mask=None, *, allow_bridge=False,
 
             for site in sorted(sites, key=site_priority):
                 sites.remove(site)
-                path, _ = route(site, nearest[site], open_land & territories[region_at(site)], height, street_penalties)
+                path, _ = route(site, nearest[site], open_land & territories[region_at(site)], height, weights=street_weights)
                 if not path:
                     continue
                 join = next(i for i, p in enumerate(path) if p in street_points)
@@ -699,7 +755,7 @@ def plan_layout(heightmap, biome_map, water_mask=None, *, allow_bridge=False,
                 sites = branch_plots(path)
                 if len(sites) < 2:
                     continue
-                score = (len(sites), -len(path))
+                score = (len(sites), -path_cost(path, street_weights), -len(path))
                 if best_branch is None or score > best_branch[0]:
                     best_branch = (score, path, sites[:2])
         if best_branch:
@@ -736,24 +792,19 @@ def plan_layout(heightmap, biome_map, water_mask=None, *, allow_bridge=False,
         bank_accesses = []
         for center in centers:
             district = trails[region_at(center)]
-            banks = sorted(
-                (p for p in reachable_bank
-                 if p in district and distance(p, center) <= 48 and all(distance(p, other) >= 16 for other in bank_accesses)),
-                key=lambda p: (distance(p, center), p),
-            )
-            for bank in banks[:12]:
-                path, _ = route(bank, center, district, height)
-                if not path:
-                    continue
-                join = next(i for i, p in enumerate(path) if p in connected_roads)
-                if join > 63:
-                    continue
-                if join > 0:
-                    approach = path[:join + 1]
-                    add_road("waterfront_path", approach, 1)
-                    connected_roads.update(approach)
-                bank_accesses.append(bank)
-                break
+            banks = {p for p in reachable_bank if p in district and distance(p, center) <= 48
+                     and all(distance(p, other) >= 16 for other in bank_accesses)}
+            if banks:
+                costs, parents, _ = cost_field(connected_roads, district, foot_weights)
+                for bank in sorted(banks & costs.keys(), key=lambda p: (costs[p], distance(p, center), p)):
+                    approach = trace(parents, bank)
+                    if len(approach) > 64:
+                        continue
+                    if len(approach) > 1:
+                        add_road("waterfront_path", approach, 1)
+                        connected_roads.update(approach)
+                    bank_accesses.append(bank)
+                    break
 
         if bank_accesses:
             destinations["dock_approach"] = bank_accesses[0]
@@ -761,7 +812,7 @@ def plan_layout(heightmap, biome_map, water_mask=None, *, allow_bridge=False,
         for a, b in sorted(combinations(bank_accesses, 2), key=lambda pair: (distance(*pair), pair)):
             if region_at(a) != region_at(b):
                 continue
-            path, _ = route(a, b, bank_strip & trails[region_at(a)], height)
+            path, _ = route(a, b, bank_strip & trails[region_at(a)], height, weights=foot_weights)
             if path and len(path) - 1 <= 2 * distance(a, b):
                 if b not in walk_distances(a, occupied_roads, road_height, len(path) - 1):
                     add_road("waterfront_path", path, 1)
@@ -805,7 +856,7 @@ def plan_layout(heightmap, biome_map, water_mask=None, *, allow_bridge=False,
     extend_service(served_land, vehicle_centers, land, height)
     coverage.update(served_dry_land_cells=len(served_land),
                     served_dry_land_percent=round(100 * len(served_land) / len(land), 1))
-    return result
+    return finish()
 
 
 def demo_terrain(kind="river"):
@@ -929,6 +980,8 @@ def main():
     parser.add_argument("--random-map", action="store_true", help="Generate a 256 by 256 island surrounded by sea.")
     parser.add_argument("--seed", type=int, help="Reproduce a --random-map terrain by seed.")
     parser.add_argument("--bridge", action="store_true", help="Plan a bridge if a suitable crossing exists.")
+    parser.add_argument("--route", nargs=4, type=int, metavar=("X1", "Z1", "X2", "Z2"),
+                        help="Survey a three-wide road between two local points and show it on the stage map.")
     parser.add_argument("--shortcut-budget", type=int, metavar="BLOCKS",
                         help="Maximum extra regional centerline steps for shortcuts. Zero uses only the backbone.")
     parser.add_argument("--coverage", type=int, choices=range(1, 101), metavar="1-100",
@@ -973,6 +1026,7 @@ def main():
     layout = plan_layout(
         terrain["heightmap"], terrain["biome_map"], terrain.get("water_mask"),
         allow_bridge=args.bridge, coverage_target=args.coverage, shortcut_budget=args.shortcut_budget,
+        route_between=(args.route[:2], args.route[2:]) if args.route else None,
     )
     for key in ("terrain_seed", "origin_xz"):
         if key in terrain:
@@ -985,8 +1039,8 @@ def main():
     if args.stage_maps:
         write_stage_maps(args.stage_maps, terrain, layout, street_pixels(terrain, layout))
     reachable = sum(r["junction_reachable"] for r in layout["regions"])
-    print(f"Mapped {len(layout['regions'])} areas, with {reachable} reachable junctions "
-          f"and {len(layout['region_connections'])} regional connections.")
+    print(f"Terrain areas {len(layout['regions'])}, reachable junctions {reachable}, "
+          f"regional connections {len(layout['region_connections'])}.")
     print(f"Generated {len(layout['roads'])} roads and {len(layout['plots'])} plots.")
     benches = layout["mountain_sites"]
     if layout["mountain_benches_surveyed"]:
@@ -995,8 +1049,23 @@ def main():
               f"{road_sites} connected by road and {len(benches)-road_sites} by trail.")
     network = layout["regional_metrics"]
     if network["junction_pairs"]:
-        print(f"Mean regional trip: {network['mean_trip_blocks']} blocks "
-              f"({network['backbone_mean_trip_blocks']} on the backbone).")
+        print(f"Mean regional trip {network['mean_trip_blocks']} blocks, "
+              f"terrain cost {network['mean_trip_cost']} "
+              f"({network['backbone_mean_trip_cost']} on the backbone).")
+    if args.route:
+        alignment = layout["requested_road"]
+        if alignment["status"] == "found":
+            profile = alignment["elevation"]
+            print(f"Requested road covers {alignment['length_blocks']} blocks at cost {alignment['cost']}, "
+                  f"with {profile['ascent_blocks']} up and {profile['descent_blocks']} down.")
+            if profile["grade_window_steps"]:
+                change = profile["max_window_rise_blocks"]
+                print(f"Largest elevation change over {profile['grade_window_steps']} steps "
+                      f"is {change} block{'s' if change != 1 else ''}.")
+        elif alignment["status"] == "unsuitable_endpoint":
+            print(f"Requested road: no clear three-block footprint at {', '.join(alignment['blocked_endpoints'])}.")
+        else:
+            print("Requested road: the two endpoints have no connected vehicle corridor.")
     coverage = layout["coverage"]
     print(f"Street coverage {coverage['served_percent']}% "
           f"({coverage['served_cells']}/{coverage['connected_suitable_cells']} suitable cells, "
