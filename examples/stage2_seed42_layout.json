@@ -1565,10 +1565,22 @@
     ]
   },
   "city_blocks": [],
+  "mountain_sites": [],
+  "mountain_benches_surveyed": 1,
+  "regional_metrics": {
+    "road_junctions": 4,
+    "junction_pairs": 6,
+    "backbone_steps": 144,
+    "built_steps": 144,
+    "backbone_mean_trip_blocks": 88.8,
+    "mean_trip_blocks": 88.8,
+    "longest_trip_blocks": 144
+  },
   "landscape": {
     "surrounded_by_sea": false,
     "sea_cells": 0,
-    "entrance_kind": "map_edge"
+    "entrance_kind": "map_edge",
+    "reference_y": 63
   },
   "coverage": {
     "target_percent": 85,
@@ -7354,7 +7366,8 @@
       ],
       "status": "connected",
       "junction_reachable": true,
-      "cells": 2006
+      "cells": 2006,
+      "access": "road"
     },
     {
       "id": 2,
@@ -7366,7 +7379,8 @@
       ],
       "status": "connected",
       "junction_reachable": true,
-      "cells": 427
+      "cells": 427,
+      "access": "road"
     },
     {
       "id": 3,
@@ -7378,7 +7392,8 @@
       ],
       "status": "unconnected",
       "junction_reachable": false,
-      "cells": 1309
+      "cells": 1309,
+      "access": null
     },
     {
       "id": 4,
@@ -7390,7 +7405,8 @@
       ],
       "status": "connected",
       "junction_reachable": true,
-      "cells": 159
+      "cells": 159,
+      "access": "road"
     },
     {
       "id": 5,
@@ -7402,7 +7418,8 @@
       ],
       "status": "connected",
       "junction_reachable": true,
-      "cells": 830
+      "cells": 830,
+      "access": "road"
     },
     {
       "id": 6,
@@ -7414,7 +7431,8 @@
       ],
       "status": "unconnected",
       "junction_reachable": false,
-      "cells": 192
+      "cells": 192,
+      "access": null
     },
     {
       "id": 7,
@@ -7426,7 +7444,8 @@
       ],
       "status": "unconnected",
       "junction_reachable": false,
-      "cells": 197
+      "cells": 197,
+      "access": null
     }
   ],
   "region_connections": [

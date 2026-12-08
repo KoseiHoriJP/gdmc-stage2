@@ -51,13 +51,14 @@ def write_stage_maps(path, terrain, layout, streets):
     """Make three registered views of the same input, with no external assets."""
     grid, regions = layout["region_map"], layout["regions"]
     links = layout["region_connections"]
+    mountain_sites = layout.get("mountain_sites", [])
     width, depth = len(grid[0]), len(grid)
     ground = region_pixels(grid, regions, terrain["heightmap"])
     scale = min(444 / width, 444 / depth)
     w, h = width * scale, depth * scale
     top = 156
     lower = top + h
-    total_height = int(lower + 177)
+    total_height = int(lower + 177 + (109 if mountain_sites else 0))
     svg = [f'<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" '
            f'width="1440" height="{total_height}" viewBox="0 0 1440 {total_height}" '
            'font-family="DejaVu Sans, Arial, sans-serif">',
@@ -94,9 +95,10 @@ def write_stage_maps(path, terrain, layout, streets):
         if index == 1:
             for link in links:
                 pts = " ".join(f"{x:.1f},{y:.1f}" for x, y in map(xy, link["centerline"]))
+                ink = "#58d9cd" if link["role"] == "shortcut" else "#fff8d7"
                 svg.append(f'<polyline points="{pts}" fill="none" stroke="#334e45" '
                            'stroke-width="4.4" stroke-linejoin="round" stroke-linecap="round"/>')
-                svg.append(f'<polyline points="{pts}" fill="none" stroke="#fff8d7" '
+                svg.append(f'<polyline points="{pts}" fill="none" stroke="{ink}" '
                            'stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>')
             for link in links:
                 left_gate, right_gate = list(map(xy, link["gateways"]))
@@ -122,6 +124,19 @@ def write_stage_maps(path, terrain, layout, streets):
                     svg.append(f'<circle cx="{x:.1f}" cy="{y:.1f}" r="4.4" stroke="#274537" '
                                f'stroke-width="1.8" fill="{"#f7f3cc" if active else "#a5b5aa"}"/>')
                 svg.append('</g>')
+        if index in (1, 2):
+            for site in mountain_sites:
+                plot = layout["plots"][site["plot_id"] - 1]
+                mx, my = xy(plot["entrance"])
+                if index == 1 and len(site["centerline"]) > 1:
+                    pts = " ".join(f"{x:.1f},{y:.1f}" for x, y in map(xy, site["centerline"]))
+                    dash = ' stroke-dasharray="4 2"' if site["access_mode"] == "trail" else ""
+                    svg.append(f'<polyline points="{pts}" fill="none" stroke="#ffede8" stroke-width="4"/>')
+                    svg.append(f'<polyline points="{pts}" fill="none" stroke="#9e2a5d" stroke-width="2.4"{dash}/>')
+                low, high = site["elevation_range_y"]
+                svg.append(f'<g><title>Mountain lot {plot["id"]}, Y {low}–{high}, {site["access_mode"]}</title>'
+                           f'<path d="M{mx:.1f} {my-5:.1f} l5 9 h-10 Z" fill="#9e2a5d" '
+                           'stroke="white" stroke-width="1.5"/></g>')
         landing = layout["destinations"].get("coastal_landing")
         if index == 2 and landing:
             lx, ly = xy(landing)
@@ -133,6 +148,10 @@ def write_stage_maps(path, terrain, layout, streets):
     bridges = sum(link["kind"] == "bridge" for link in links)
     label(28, lower + 31, f"{len(regions)} land areas", 17, 700)
     label(504, lower + 31, f"{len(links)} regional links · {bridges} bridge{'s' if bridges != 1 else ''}", 17, 700)
+    metrics = layout.get("regional_metrics", {})
+    if metrics.get("junction_pairs"):
+        label(504, lower + 54, f"Mean trip {metrics['backbone_mean_trip_blocks']} → "
+              f"{metrics['mean_trip_blocks']} blocks with shortcuts", 14)
     coverage = layout["coverage"]
     label(980, lower + 31, f"{reach} reachable junctions · {len(layout['plots'])} plots", 17, 700)
     coverage_text = f"{coverage['served_percent']}% of connected road-suitable land"
@@ -148,7 +167,7 @@ def write_stage_maps(path, terrain, layout, streets):
         label(x+23, lower+72, name, 15)
         x += 112
     label(28, lower + 104, "Regional map", 15, 700)
-    label(152, lower + 104, "Cream circles are reachable junctions. Gray circles are isolated. Diamonds mark land crossings or bridges.", 15)
+    label(152, lower + 104, "Cream backbone · teal shortcuts · gray junctions lack vehicle access · diamonds mark gateways · pink triangles mark mountain plots", 15)
     label(28, lower + 133, "Street map", 15, 700)
     street_key = "Cream main roads · orange collectors · tan local streets · yellow footpaths · purple bridge decks"
     if layout["destinations"].get("coastal_landing"):
@@ -159,5 +178,29 @@ def write_stage_maps(path, terrain, layout, streets):
         x = 152 + index * 205
         svg.append(f'<rect x="{x}" y="{lower+146}" width="16" height="13" fill="rgb{color}"/>')
         label(x+23, lower+158, f"{floors} floor{'s' if floors != 1 else ''} maximum", 15)
+    if mountain_sites:
+        site = max(mountain_sites, key=lambda s: (s["elevation_range_y"][1], s["length_blocks"]))
+        profile = site["profile_y"]
+        low, high = site["elevation_range_y"]
+        label(28, lower+204, f"Mountain {site['access_mode']} · area {site['region']}", 20, 700)
+        label(28, lower+232, f"Approach from Y {profile[0]} to Y {profile[-1]} in {site['length_blocks']} steps.", 16)
+        label(28, lower+258, f"Building footprint at Y {low}–{high} · one floor maximum", 16)
+        chart_x, chart_y, chart_w, chart_h = 635, lower+243, 690, 52
+        floor, ceiling = min(profile), max(profile)
+        for value in sorted({floor, ceiling}):
+            y = chart_y - chart_h * (value-floor) / max(1, ceiling-floor)
+            svg.append(f'<path d="M{chart_x} {y:.1f}h{chart_w}" stroke="#d9dbd0"/>')
+            label(chart_x-10, y+4, f"Y {value}", 13, anchor="end")
+        points = [(chart_x + chart_w*i/max(1, len(profile)-1),
+                   chart_y - chart_h*(v-floor)/max(1, ceiling-floor)) for i, v in enumerate(profile)]
+        line = " ".join(f"{x:.1f},{y:.1f}" for x, y in points)
+        svg.append(f'<polyline points="{line}" fill="none" stroke="#9e2a5d" stroke-width="2.7"/>')
+        for x, y in (points[0], points[-1]):
+            svg.append(f'<circle cx="{x:.1f}" cy="{y:.1f}" r="3.5" fill="#9e2a5d"/>')
+        if len(profile) == 1:
+            label(chart_x, chart_y+23, "The existing road or path already reaches the lot.", 13)
+        else:
+            label(chart_x, chart_y+23, "Existing network", 13)
+            label(chart_x+chart_w, chart_y+23, "Lot approach", 13, anchor="end")
     svg.append('</svg>')
     path.write_text("\n".join(svg), encoding="utf-8")

@@ -10,6 +10,10 @@ WOODED_BIOMES = ("forest", "taiga", "jungle", "grove")
 MOUNTAIN_BIOMES = ("mountain", "peak", "snowy_slopes")
 
 
+def area(x, z, width, depth):
+    return {(i, j) for i in range(x, x + width) for j in range(z, z + depth)}
+
+
 def distance(a, b):
     return abs(a[0] - b[0]) + abs(a[1] - b[1])
 
@@ -152,16 +156,19 @@ def identify_sea(rows, cols, water, biome):
     return sea, frame <= sea and len(water) < rows * cols
 
 
-def survey_terrain(land, height, biome, shore_distance, sea):
-    """Survey unmerged terrain at each dry cell, including its surrounding relief."""
-    if not land:
-        return {}, {}
+def reference_elevation(land, sea, height):
+    """Use the sea surface or the map's lowlands as the reference for local elevation."""
     if sea:
         elevations = sorted(height(p) for p in sea)
-        baseline = elevations[len(elevations) // 2]
-    else:
-        elevations = sorted(height(p) for p in land)
-        baseline = elevations[len(elevations) // 10]
+        return elevations[len(elevations) // 2]
+    elevations = sorted(height(p) for p in land)
+    return elevations[len(elevations) // 10] if elevations else None
+
+
+def survey_terrain(land, height, biome, shore_distance, sea, *, baseline=None):
+    """Survey unmerged terrain at each dry cell, including its surrounding relief."""
+    if baseline is None:
+        baseline = reference_elevation(land, sea, height)
     kinds, relief = {}, {}
     for x, z in land:
         p = (x, z)
@@ -296,7 +303,7 @@ def gateway_candidates(territories, hubs, height, penalties):
 
 
 def land_links(root, candidates):
-    """A minimum-cost tree of neighboring areas plus occasional useful shortcuts."""
+    """Span the region component using the cheapest available boundary crossings."""
     group = {root}
     selected = []
     while True:
@@ -304,43 +311,99 @@ def land_links(root, candidates):
         if edge is None:
             break
         group.update(edge[1:3])
-        selected.append(edge)
+        selected.append((edge, "backbone"))
+    return group, selected
 
+
+def centerline_edges(links):
+    edges = set()
+    for link in links:
+        points = [tuple(p) for p in link["centerline"]]
+        edges.update(tuple(sorted((a, b))) for a, b in zip(points, points[1:]))
+    return edges
+
+
+def trip_lengths(edges, hubs):
+    """Exact shortest horizontal trips on shared pavement, counting each hub pair once."""
+    hubs = [tuple(p) for p in hubs]
+    adjacent = defaultdict(list)
+    for a, b in edges:
+        adjacent[a].append(b)
+        adjacent[b].append(a)
+    nodes = set(hubs) | {p for p in adjacent if len(adjacent[p]) != 2}
     graph = defaultdict(list)
-    def insert(edge):
-        cost, a, b, _, _ = edge
-        graph[a].append((b, cost))
-        graph[b].append((a, cost))
-    for edge in selected:
-        insert(edge)
-    links = [(edge, "backbone") for edge in selected]
-    used = set(selected)
-    for edge in candidates:
-        cost, a, b, _, _ = edge
-        if edge in used or a not in group or b not in group:
-            continue
-        # Add a link only when the existing trip is at least 60% longer.
-        queue = [(0, a)]
-        seen = {a: 0}
+    for start in nodes:
+        for p in adjacent[start]:
+            previous, steps = start, 1
+            while p not in nodes:
+                a, b = adjacent[p]
+                previous, p = p, b if a == previous else a
+                steps += 1
+            if p != start:
+                graph[start].append((p, steps))
+
+    trips = []
+    for i, start in enumerate(hubs):
+        lengths = {start: 0}
+        queue = [(0, start)]
         while queue:
-            dist, node = heapq.heappop(queue)
-            if node == b or dist > cost * 1.6:
-                break
-            if dist == seen[node]:
-                for other, length in graph[node]:
-                    trial = dist + length
-                    if trial < seen.get(other, float("inf")):
-                        seen[other] = trial
-                        heapq.heappush(queue, (trial, other))
-        if seen.get(b, float("inf")) > cost * 1.6:
-            links.append((edge, "shortcut"))
-            insert(edge)
-            if len(links) - len(selected) >= max(1, len(group) // 5):
-                break
-    return group, links
+            length, p = heapq.heappop(queue)
+            if length != lengths[p]:
+                continue
+            for q, steps in graph[p]:
+                new = length + steps
+                if new < lengths.get(q, float("inf")):
+                    lengths[q] = new
+                    heapq.heappush(queue, (new, q))
+        trips.extend(lengths[q] for q in hubs[i + 1:])
+    return trips
 
 
-def regional_network(areas, territories, home, height, penalties, crossings, bridge_sites, footprint):
+def regional_metrics(links, hubs):
+    base = centerline_edges(link for link in links if link["role"] == "backbone")
+    final = centerline_edges(links)
+    before, after = trip_lengths(base, hubs), trip_lengths(final, hubs)
+    return {"road_junctions": len(hubs), "junction_pairs": len(after),
+            "backbone_steps": len(base), "built_steps": len(final),
+            "backbone_mean_trip_blocks": round(sum(before) / max(1, len(before)), 1),
+            "mean_trip_blocks": round(sum(after) / max(1, len(after)), 1),
+            "longest_trip_blocks": max(after, default=0)}
+
+
+def choose_shortcuts(links, alternatives, hubs, height, penalties, budget=None):
+    """Spend the loop budget on the most trip distance saved per unit of new construction."""
+    built = centerline_edges(links)
+    options = [(link, centerline_edges([link])) for link in alternatives]
+    total = sum(trip_lengths(built, hubs))
+    for _ in range(max(1, len(hubs) // 5)):
+        best, best_score = None, None
+        for link, edges in options:
+            added = edges - built
+            if not added or (budget is not None and len(added) > budget):
+                continue
+            cost = sum(1 + 6 * abs(height(a) - height(b))
+                       + (penalties.get(a, 0) + penalties.get(b, 0)) // 2 for a, b in added)
+            saved = total - sum(trip_lengths(built | added, hubs))
+            if saved < max(8, cost):
+                continue
+            score = (saved / cost, saved, -len(added))
+            if best_score is None or score > best_score:
+                best_score = score
+                best = link, added, cost, saved
+        if best is None:
+            break
+        link, added, cost, saved = best
+        link.update(added_steps=len(added), construction_cost=cost, trip_blocks_saved=saved)
+        links.append(link)
+        total -= saved
+        built.update(added)
+        if budget is not None:
+            budget -= len(added)
+        options = [(other, edges) for other, edges in options if other is not link]
+
+
+def regional_network(areas, territories, home, height, penalties, crossings, bridge_sites, footprint,
+                     shortcut_budget=None):
     """Select the region graph, then trace its edges from junction to gateway with A*."""
     hubs = {a["id"]: a["junction"] for a in areas if a["junction"] is not None}
     candidates, costs, owner = gateway_candidates(territories, hubs, height, penalties)
@@ -393,6 +456,17 @@ def regional_network(areas, territories, home, height, penalties, crossings, bri
         active.update(far_ids)
         links.extend(far_links)
         break
+
+    existing = {tuple(link["regions"]) for link in links if link["kind"] == "land"}
+    alternatives = []
+    if shortcut_budget != 0:
+        alternatives = trace([(e, "shortcut") for e in candidates
+                              if e[1] in active and e[2] in active and e[1:3] not in existing])
+    # Earlier bridge decisions have already guaranteed these far-bank lots.
+    if sites:
+        reserved = {q for (cells, _, _), _ in sites for p in cells for q in footprint(p, 5)}
+        alternatives = [link for link in alternatives if reserved.isdisjoint(link["centerline"])]
+    choose_shortcuts(links, alternatives, [hubs[i] for i in sorted(active)], height, penalties, shortcut_budget)
 
     for area in areas:
         if area["id"] in active:

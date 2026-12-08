@@ -24,8 +24,10 @@ from pathlib import Path
 
 
 from gdmc_maps import AREA_COLORS, LOT_COLORS, png_bytes, write_stage_maps
-from gdmc_regions import (DIRECTIONS, WOODED_BIOMES, distance, identify_sea, map_regions,
-                          neighbors, regional_network, route, survey_terrain, walk_distances)
+from gdmc_mountains import connect_benches, scarce_bench_space, survey_benches
+from gdmc_regions import (DIRECTIONS, MOUNTAIN_BIOMES, WOODED_BIOMES, area, distance, identify_sea,
+                          map_regions, neighbors, reference_elevation, regional_metrics, regional_network,
+                          route, survey_terrain, walk_distances)
 ROAD_WIDTH = 3
 MAIN_ROAD_WIDTH = 5
 BLOCK_WIDTH, BLOCK_DEPTH = 18, 16
@@ -40,10 +42,6 @@ WATER_BIOMES = {
     "lukewarm_ocean", "cold_ocean", "frozen_ocean", "deep_cold_ocean",
     "deep_frozen_ocean", "deep_lukewarm_ocean", "deep_warm_ocean", "lake",
 }
-
-
-def area(x, z, width, depth):
-    return {(i, j) for i in range(x, x + width) for j in range(z, z + depth)}
 
 
 def footprint(point, width):
@@ -186,11 +184,11 @@ def survey_blocks(number, hub, territory, plains, shore, height, region_at):
     return pending
 
 
-def building_limits(cells, height, kinds, relief):
+def building_limits(cells, height, kinds, relief, *, surveyed_bench=False):
     """Apply the most restrictive terrain and slope found anywhere under the building site."""
     levels = [height(p) for p in cells]
     site_rise = max(levels) - min(levels)
-    if site_rise > 2 or any(relief[p] > MAX_SITE_RELIEF for p in cells):
+    if site_rise > 2 or (not surveyed_bench and any(relief[p] > MAX_SITE_RELIEF for p in cells)):
         return None
     terrain = max((kinds[p] for p in cells), key=TERRAIN_RANK.__getitem__)
     if terrain in ("mountain", "hills"):
@@ -206,10 +204,12 @@ def building_limits(cells, height, kinds, relief):
 
 
 def plan_layout(heightmap, biome_map, water_mask=None, *, allow_bridge=False,
-                coverage_target=DEFAULT_COVERAGE):
+                coverage_target=DEFAULT_COVERAGE, shortcut_budget=None):
     """Return road segments, buildable plots, and selected road destinations."""
     if not 0 < coverage_target <= 100:
         raise ValueError("Coverage must be greater than zero and at most 100 percent.")
+    if shortcut_budget is not None and shortcut_budget < 0:
+        raise ValueError("The regional shortcut budget must be nonnegative.")
     if not heightmap or not heightmap[0]:
         raise ValueError("The heightmap must be a nonempty grid.")
     rows, cols = len(heightmap), len(heightmap[0])
@@ -240,14 +240,16 @@ def plan_layout(heightmap, biome_map, water_mask=None, *, allow_bridge=False,
     sea, sea_surrounded = identify_sea(rows, cols, water, biome)
     shore = {point for point in land if water.intersection(neighbors(point))}
     shore_distance = nearest_shore(land, shore)
-    kinds, relief = survey_terrain(land, height, biome, shore_distance, sea)
+    datum = reference_elevation(land, sea, height)
+    kinds, relief = survey_terrain(land, height, biome, shore_distance, sea, baseline=datum)
     roads, plots, city_blocks = [], [], []
     occupied_roads, occupied_plots = set(), set()
     bridge_deck = {}
     destinations = {}
     result = {"roads": roads, "plots": plots, "destinations": destinations, "city_blocks": city_blocks}
+    result.update(mountain_sites=[], mountain_benches_surveyed=0, regional_metrics=regional_metrics([], []))
     result["landscape"] = {"surrounded_by_sea": sea_surrounded, "sea_cells": len(sea),
-                           "entrance_kind": None}
+                           "entrance_kind": None, "reference_y": datum}
 
     coverage = {
         "target_percent": coverage_target, "walking_radius": SERVICE_RADIUS,
@@ -264,9 +266,12 @@ def plan_layout(heightmap, biome_map, water_mask=None, *, allow_bridge=False,
     road_cells = set()
     for point in land:
         cells = footprint(point, ROAD_WIDTH)
-        if (cells <= land and all(relief[cell] <= MAX_ROAD_RELIEF
-                                 and abs(height(cell) - height(point)) <= 1 for cell in cells)):
-            road_cells.add(point)
+        if cells <= land:
+            levels = [height(q) for q in cells]
+            low, high = min(levels), max(levels)
+            if (low >= height(point) - 1 and high <= height(point) + 1
+                    and (high - low <= 1 or all(relief[q] <= MAX_ROAD_RELIEF for q in cells))):
+                road_cells.add(point)
 
     def distance_to_edge(point):
         x, z = point
@@ -288,9 +293,9 @@ def plan_layout(heightmap, biome_map, water_mask=None, *, allow_bridge=False,
     region_grid, regions, territories = map_regions(
         rows, cols, land, height, kinds, road_cells, corridor
     )
+    for region in regions:
+        region["access"] = None
     result.update(region_map=region_grid, regions=regions, region_connections=[], region_root=None)
-    if len(corridor) < 2:
-        return result
 
     def region_at(p):
         return region_grid[p[1]][p[0]]
@@ -300,10 +305,27 @@ def plan_layout(heightmap, biome_map, water_mask=None, *, allow_bridge=False,
     district_kinds = {r["id"]: r["terrain"] for r in regions}
     site_kinds = {p: max(kinds[p], district_kinds[region_at(p)], key=TERRAIN_RANK.__getitem__)
                   for p in land}
+    # A level valley floor next to a tall cliff can have high surrounding relief.
+    mountain_ground = {p for p in land if site_kinds[p] == "mountain"
+                       and (height(p) >= datum + 8 or any(word in biome(p) for word in MOUNTAIN_BIOMES))}
+    benches = survey_benches(land, mountain_ground, height)
+    result["mountain_benches_surveyed"] = len(benches)
+    if len(corridor) < 2:
+        return result
     plains = {p for p in land if site_kinds[p] == "plain"}
     terrain_cost = {"plain": 0, "waterfront": 0, "woodland": 2, "hills": 3, "mountain": 7}
     street_penalties = {p: terrain_cost[site_kinds[p]] + relief[p] // 3
                         + max(0, 4 - shore_distance.get(p, 4)) for p in road_cells}
+    guarded = scarce_bench_space(benches)
+    regional_penalties = street_penalties.copy()
+    for p in guarded & road_cells:
+        regional_penalties[p] += 50
+    for region in regions:
+        hub = region["junction"]
+        if hub in guarded:
+            options = territories[region["id"]] - guarded
+            if options:
+                region["junction"] = min(options, key=lambda p: (distance(p, hub), relief[p], p))
 
     def add_road(kind, path, width, **details):
         crossed = [i for i, _ in groupby(map(region_at, path)) if i]
@@ -369,6 +391,7 @@ def plan_layout(heightmap, biome_map, water_mask=None, *, allow_bridge=False,
             "building_limits": limits,
         })
         occupied_plots.update(cells)
+        return plots[-1]
 
     def local_route(start, end):
         """Keep a local street close to its endpoints and clear of reserved plots."""
@@ -407,7 +430,8 @@ def plan_layout(heightmap, biome_map, water_mask=None, *, allow_bridge=False,
 
     crossings = bridge_options(shore, land, water, corridor, road_cells, height, sea) if allow_bridge else ()
     root, active, links, bridge_plots = regional_network(
-        regions, territories, corridor, height, street_penalties, crossings, branch_plots, footprint
+        regions, territories, corridor, height, regional_penalties, crossings, branch_plots, footprint,
+        shortcut_budget
     )
     result.update(region_root=root, region_connections=links)
     if root is None:
@@ -460,7 +484,7 @@ def plan_layout(heightmap, biome_map, water_mask=None, *, allow_bridge=False,
     # Attach entrances within their own region. Neighboring regions meet at the selected gates.
     def attach_portal(portal):
         number = region_at(portal)
-        path, _ = route(portal, hubs[number], territories[number], height, street_penalties)
+        path, _ = route(portal, hubs[number], territories[number], height, regional_penalties)
         if len(path) == 1 and not trunk_points:
             adjacent = min(p for p in neighbors(portal) if p in territories[number]
                            and abs(height(p) - height(portal)) <= 1)
@@ -508,14 +532,37 @@ def plan_layout(heightmap, biome_map, water_mask=None, *, allow_bridge=False,
     for candidate, access in bridge_plots:
         add_plot("house", candidate, access)
 
+    result["regional_metrics"] = regional_metrics(links, [hubs[i] for i in sorted(active)])
+    for mode, pad, door, access, path in connect_benches(
+            benches, land, road_cells, height, street_penalties, relief,
+            roads, occupied_roads, occupied_plots, footprint):
+        cells = area(*pad[:4])
+        limits = building_limits(cells, height, site_kinds, relief, surveyed_bench=True)
+        if len(path) > 1:
+            add_road("mountain_road" if mode == "road" else "mountain_trail",
+                     path, ROAD_WIDTH if mode == "road" else 1)
+        plot = add_plot("house", (cells, door, limits), access)
+        plot.update(site_type="mountain_bench", access_mode=mode)
+        profile = [height(p) for p in path]
+        climbs = [b - a for a, b in zip(profile, profile[1:])]
+        gateways = [{"regions": [region_at(a), region_at(b)], "cells": [a, b]}
+                    for a, b in zip(path, path[1:]) if region_at(a) != region_at(b)]
+        result["mountain_sites"].append({
+            "plot_id": plot["id"], "region": region_at(door), "elevation_range_y": list(pad[4:]),
+            "blocks_above_reference": height(door) - datum,
+            "access_mode": mode, "centerline": path, "profile_y": profile, "gateways": gateways,
+            "length_blocks": len(path) - 1, "ascent_blocks": sum(v for v in climbs if v > 0),
+            "descent_blocks": -sum(v for v in climbs if v < 0),
+        })
+
     def distance_to_center(point):
         return min(distance(point, center) for center in centers)
 
     def build_city_grid():
-        street_points = {p for road in roads for p in road["centerline"]}
+        street_points = {p for road in roads if road["width"] > 1 for p in road["centerline"]}
         street_edges = {
             tuple(sorted((a, b)))
-            for road in roads
+            for road in roads if road["width"] > 1
             for a, b in zip(road["centerline"], road["centerline"][1:])
         }
         collector_x = {x for x, _ in centers}
@@ -673,7 +720,8 @@ def plan_layout(heightmap, biome_map, water_mask=None, *, allow_bridge=False,
             if b not in comparable_walks:
                 add_road("local_link", path, ROAD_WIDTH)
 
-    street_frontage = occupied_roads.copy()
+    street_frontage = {q for road in roads if road["width"] > 1
+                       for p in road["centerline"] for q in footprint(p, road["width"])}
 
     # Make dry approaches to the bank, then join compatible approaches along the water.
     if shore:
@@ -741,7 +789,13 @@ def plan_layout(heightmap, biome_map, water_mask=None, *, allow_bridge=False,
 
     for region in regions:
         region["junction_reachable"] = region["junction"] in reachable
-    vehicle_centers = {p for road in roads if road["type"] != "waterfront_path"
+        if region["junction_reachable"]:
+            region["access"] = "road"
+    for site in result["mountain_sites"]:
+        region = regions[site["region"] - 1]
+        if region["access"] != "road":
+            region["access"] = site["access_mode"]
+    vehicle_centers = {p for road in roads if road["width"] > 1
                        for p in road["centerline"]}
     served = {}
     extend_service(served, vehicle_centers, corridor, height)
@@ -849,7 +903,8 @@ def street_pixels(terrain, layout):
 
     inks = {"waterfront_path": (247, 192, 63), "side_street": (224, 203, 166),
             "local_link": (224, 203, 166), "collector_street": (207, 128, 85),
-            "main_street": (255, 242, 207), "bridge": (208, 166, 213)}
+            "main_street": (255, 242, 207), "bridge": (208, 166, 213),
+            "mountain_road": (207, 128, 85), "mountain_trail": (158, 42, 93)}
     for kind, color in inks.items():
         for street in layout["roads"]:
             if street["type"] == kind:
@@ -874,6 +929,8 @@ def main():
     parser.add_argument("--random-map", action="store_true", help="Generate a 256 by 256 island surrounded by sea.")
     parser.add_argument("--seed", type=int, help="Reproduce a --random-map terrain by seed.")
     parser.add_argument("--bridge", action="store_true", help="Plan a bridge if a suitable crossing exists.")
+    parser.add_argument("--shortcut-budget", type=int, metavar="BLOCKS",
+                        help="Maximum extra regional centerline steps for shortcuts. Zero uses only the backbone.")
     parser.add_argument("--coverage", type=int, choices=range(1, 101), metavar="1-100",
                         default=DEFAULT_COVERAGE, help="Target percent of connected road-suitable land "
                         "within 12 walking blocks of a street (default: 85).")
@@ -885,6 +942,8 @@ def main():
     parser.add_argument("--stage-maps", type=Path, metavar="PLAN.svg",
                         help="Draw terrain regions, selected routes, and finished streets side by side.")
     args = parser.parse_args()
+    if args.shortcut_budget is not None and args.shortcut_budget < 0:
+        parser.error("--shortcut-budget must be nonnegative.")
     if args.stage_maps and (args.stage_maps.suffix.lower() != ".svg"
                             or args.stage_maps.resolve() == args.output.resolve()):
         parser.error("Use a separate .svg file for --stage-maps.")
@@ -913,7 +972,7 @@ def main():
             terrain = json.load(source)
     layout = plan_layout(
         terrain["heightmap"], terrain["biome_map"], terrain.get("water_mask"),
-        allow_bridge=args.bridge, coverage_target=args.coverage,
+        allow_bridge=args.bridge, coverage_target=args.coverage, shortcut_budget=args.shortcut_budget,
     )
     for key in ("terrain_seed", "origin_xz"):
         if key in terrain:
@@ -929,6 +988,15 @@ def main():
     print(f"Mapped {len(layout['regions'])} areas, with {reachable} reachable junctions "
           f"and {len(layout['region_connections'])} regional connections.")
     print(f"Generated {len(layout['roads'])} roads and {len(layout['plots'])} plots.")
+    benches = layout["mountain_sites"]
+    if layout["mountain_benches_surveyed"]:
+        road_sites = sum(site["access_mode"] == "road" for site in benches)
+        print(f"Mountain benches: {layout['mountain_benches_surveyed']} surveyed, "
+              f"{road_sites} connected by road and {len(benches)-road_sites} by trail.")
+    network = layout["regional_metrics"]
+    if network["junction_pairs"]:
+        print(f"Mean regional trip: {network['mean_trip_blocks']} blocks "
+              f"({network['backbone_mean_trip_blocks']} on the backbone).")
     coverage = layout["coverage"]
     print(f"Street coverage {coverage['served_percent']}% "
           f"({coverage['served_cells']}/{coverage['connected_suitable_cells']} suitable cells, "
