@@ -17,6 +17,13 @@ section{display:grid;grid-template-columns:minmax(0,1fr) 265px;gap:24px}aside{bo
 #read{font:13px ui-monospace,monospace;color:#374f4b;padding:10px 0;min-height:36px}
 .legend{font-size:13px;gap:6px 16px;margin-top:7px}.legend span:before{content:"";width:12px;height:12px;margin-right:6px;display:inline-block;background:var(--c);border:1px solid #17393440;border-radius:2px;vertical-align:-2px}
 #uses{border-top:1px solid #c1cbbd;margin-top:9px;padding-top:8px}
+#spaces{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px}
+#spaces button{flex:1 1 148px;text-align:left;padding:8px 10px;font-size:14px}
+#spaces button:before{content:"";display:inline-block;width:12px;height:12px;vertical-align:-1px;border:1px solid #18352c70;background:var(--c);margin-right:7px}
+#spaces span{display:block;font-size:12px;font-weight:450;margin-top:3px}
+#spaces button.related{outline:2px solid #246156;outline-offset:-2px}
+#laneKey{margin-bottom:10px}
+#world .spaceName{font-weight:800;pointer-events:none;fill:#14312f;paint-order:stroke;stroke:#ffffed;stroke-width:.24}
 #workKey{border-block:1px solid #c1cbbd;padding:9px 0;font-variant-numeric:tabular-nums}
 #workKey span.kept:before{border-radius:50%}
 #workKey span.marked:before{content:"×";color:var(--c);font:bold 20px/13px Arial;background:none;border:0}
@@ -40,6 +47,10 @@ hr{border:0;border-top:1px solid #c1cbbd;margin:17px 0}#info{font-size:13px;colo
 <div id="focus" aria-label="View"><button data-zone="">Full map</button><button data-zone="village">Village</button><button data-zone="pass">Pass</button><button data-zone="citadel">Citadel</button></div>
 <svg id="world" role="img" aria-label="Terrain and settlement plan. Choose a plot using the site list or tap the map."></svg>
 <div id="read">Select a site or point at the map to read terrain height.</div>
+<div id="spaceKey" hidden>
+<div id="spaces" aria-label="Explore shared spaces"></div>
+<div class="legend" id="laneKey"></div>
+</div>
 <div id="key">
 <div class="legend"><span style="--c:#bf4019">Grain road</span><span style="--c:#21534c">Cart lane</span><span id="droveway" style="--c:#833955" hidden>Droveway</span><span style="--c:#fff8ea">Path</span><span style="--c:#f4d6a5">Village</span><span style="--c:#b36c51">Citadel</span><span style="--c:#665578">Pass</span></div>
 <div class="legend" id="uses"></div>
@@ -61,11 +72,14 @@ hr{border:0;border-top:1px solid #c1cbbd;margin:17px 0}#info{font-size:13px;colo
 <script>
 "use strict";
 const data=__POSTWAR_PLAN__;
-const {width:W,depth:H,plan,plots,roads,site_work:work}=data;
+const {width:W,depth:H,plan,plots,roads,site_work:work,public_spaces:spaces=[]}=data;
+const sites=[...plots,...spaces];
 const ui=id=>document.getElementById(id),world=ui('world'), ok=plan.status==='planned';
 const layers={layout:'Road plan',site_work:'Site work',citadel:'Citadel sites',village:'Village sites',farmland:'Wheat fields',meadow:'Hay meadows',pasture:'Pasture',housing:'Housing',waterfront:'Waterfront'};
 const zones={village:'Riverside village',citadel:'Highland citadel',pass:'Guarded pass'};
 const colors={village:'#f4d6a5',pass:'#665578',citadel:'#b36c51',wheat_field:'#efb442',headland:'#c98034',meadow:'#7ecabd',pasture:'#498062',croft:'#b8d179'};
+const spaceColor={village_green:'#90dd71',outer_court:'#ffe59a'};
+const lanes={green_lane:['Green lane','#24753e'],back_lane:['Back lane · footpath','#5640a0'],court_lane:['Court lane','#805129']};
 const hint={
  layout:'Choose Village for a closer look at the field strips and house plots. The white dot marks the selected entrance.',
  site_work:'Proposed work across the full map. Crosses mark trunks for clearing. Cut lowers the ground and fill raises it. Select a site to check its planned level.',
@@ -77,6 +91,8 @@ const hint={
  housing:'Dry terraces with gentle slopes rank above wet banks. Houses need frontage on a lane.',
  waterfront:'Work sites favor accessible ground close to the water. A watermill also needs a local change in water level.'};
 const roleText={
+ village_green:'The outlined homes share a green beside the village lane.',
+ outer_court:'The outlined granary and market share a yard. Carts stop on the lane, leaving the center clear.',
  barn:'Collect the harvest here before carts leave for the citadel.',gatehouse:'Control the only vehicle route into the citadel.',
  granary:'Unload grain inside the gate, clear of the military core.',market:'Trade beside the cart lane.',
  wheat_field:'Carts stop at the field edge. Plough teams can turn on the headland at the end of the strips.',
@@ -89,6 +105,13 @@ const roleText={
  stables:'Reach the service yard by cart.',house:'Face a local street.',pen:'Keep livestock off the grain field.'};
 const label=s=>s.replaceAll('_',' ').replace(/^./,c=>c.toUpperCase());
 const siteName=type=>({meadow:'Hay meadow',pasture:'Grazing pasture'}[type]||label(type));
+const members=space=>plots.filter(p=>space.plot_ids.includes(p.id));
+function groupSummary(space){
+ const plotsHere=members(space),homes=plotsHere.filter(p=>p.type==='house').length;
+ const uses=[...new Set(plotsHere.filter(p=>p.type!=='house').map(p=>siteName(p.type)))];
+ if(homes)uses.unshift(homes+(homes===1?' house site':' house sites'));
+ return uses.join(' · ')||'Open space';
+}
 const sizeOf=polygon=>(polygon[2][0]-polygon[0][0])+' × '+(polygon[2][1]-polygon[0][1]);
 const el=(tag,attrs,parent=world,txt='')=>{
  const n=document.createElementNS('http://www.w3.org/2000/svg',tag);
@@ -179,6 +202,7 @@ function switchLayer(k){
   mark.onclick=()=>select(i);
  });
  ui('key').hidden=k!=='layout'||!ok;ui('heat').hidden=!survey;
+ ui('spaceKey').hidden=survey||!ok||(!spaces.length&&!ui('laneKey').childElementCount);
  ui('info').textContent=k==='layout'&&!ok?'Use the suitability layers to inspect the terrain.':hint[k];
  ui('read').textContent=working?'Tap or point at a block to check tree and height changes.':survey?'Point at the map to read the local score out of 100.':'Tap a site or point at the map to read terrain height.';
  for(const b of ui('layers').children)b.setAttribute('aria-pressed',b.dataset.key===k);
@@ -200,7 +224,7 @@ function zoom(zone){
  }
  let a=0,b=0,w=W,h=H;
  if(zone){
-  const pts=plots.filter(p=>p.zone===zone).flatMap(p=>p.polygon);
+  const pts=sites.filter(p=>p.zone===zone).flatMap(p=>p.polygon);
   if(zone==='pass')pts.push(...plan.checkpoint);
   const xs=pts.map(p=>p[0]),zs=pts.map(p=>p[1]);
   a=Math.max(0,Math.min(...xs)-8);b=Math.max(0,Math.min(...zs)-8);
@@ -211,16 +235,26 @@ function zoom(zone){
 }
 function select(i){
  if(!ok)return;
- chosen.value=i;const p=plots[i],[[x,z],,[right,bottom]]=p.polygon;
+ chosen.value=i;const p=sites[i],[[x,z],,[right,bottom]]=p.polygon;
  marker.replaceChildren();
+ const group=spaces.find(s=>s===p||s.plot_ids.includes(p.id));
+ for(const [j,button] of [...ui('spaces').children].entries()){
+  button.setAttribute('aria-pressed',spaces[j]===p);
+  button.classList.toggle('related',spaces[j]===group&&group!==p);
+ }
+ if(group){
+  for(const other of [group,...members(group)]){
+   if(other===p)continue;
+   el('polygon',{points:other.polygon.map(q=>q.join(',')).join(' '),fill:'none',
+      stroke:'#fffef2','stroke-width':.52,'stroke-dasharray':'1.1 .4',class:'relatedSite'},marker);
+  }
+ }
  el('rect',{x:x-.45,y:z-.45,width:right-x+.9,height:bottom-z+.9,fill:'none',stroke:'#18352c','stroke-width':.8},marker);
  if(p.road_access){
   const dx=Math.sign(p.road_access[0]-p.entrance[0]), dz=Math.sign(p.road_access[1]-p.entrance[1]);
   el('circle',{cx:p.entrance[0]+.5+dx*.5,cy:p.entrance[1]+.5+dz*.5,r:.67,fill:'white',stroke:'#1e4035','stroke-width':.24},marker);
  }
- ui('role').textContent=zones[p.zone]+' · '+p.id;ui('name').textContent=siteName(p.type);
- const heightText=Number.isInteger(p.natural_entrance_height)?'Original entrance Y '+p.natural_entrance_height:'Y '+p.entrance_height;
- ui('desc').textContent=sizeOf(p.polygon)+' blocks · '+heightText+' · '+p.building_limits.terrain;
+ ui('role').textContent=zones[p.zone]+' · '+(group===p?'Shared space':p.id);ui('name').textContent=siteName(p.type);
  ui('why').textContent=p.croft?'The house faces the lane. The croft behind it leaves space for a garden or yard.':roleText[p.type]||'';
  const details=ui('siteData');
  details.replaceChildren();
@@ -228,6 +262,19 @@ function select(i){
   const pair=document.createElement('div'),term=document.createElement('dt'),detail=document.createElement('dd');
   term.textContent=title;detail.textContent=value;pair.append(term,detail);details.append(pair);
  }
+ if(group===p){
+  ui('proxy').hidden=true;
+  ui('desc').textContent=sizeOf(p.polygon)+' blocks · '+groupSummary(p);
+  if(p.access){
+   el('circle',{cx:p.access[0]+.5,cy:p.access[1]+.5,r:.67,fill:'white',stroke:'#1e4035','stroke-width':.24},marker);
+   row('Road access','('+p.access.join(', ')+')');
+  }
+  row('Plot IDs',p.plot_ids.join(', ')||'None');
+  return;
+ }
+ const heightText=Number.isInteger(p.natural_entrance_height)?'Original entrance Y '+p.natural_entrance_height:'Y '+p.entrance_height;
+ ui('desc').textContent=sizeOf(p.polygon)+' blocks · '+heightText+' · '+p.building_limits.terrain;
+ if(group)row('Shared space',siteName(group.type));
  if(p.strips?.length)row('Wheat strips',p.strips.length);
  if(p.headland)row('Headland',sizeOf(p.headland));
  if(p.house_site)row('House site',sizeOf(p.house_site));
@@ -269,13 +316,19 @@ for(const b of ui('focus').children)b.onclick=()=>{
   select(match>=0?match:plots.findIndex(p=>p.zone===z));
  }
 };
-chosen.onchange=()=>{const i=Number(chosen.value);if(focus)zoom(plots[i].zone);if(layer!=='site_work')switchLayer('layout');select(i)};
+chosen.onchange=()=>{const i=Number(chosen.value);if(focus)zoom(sites[i].zone);if(layer!=='site_work')switchLayer('layout');select(i)};
+for(const [purpose,[title,color]] of Object.entries(lanes)){
+ if(!roads.some(r=>r.purpose===purpose))continue;
+ const item=document.createElement('span');item.textContent=title;
+ item.style.setProperty('--c',color);ui('laneKey').appendChild(item);
+}
 for(const r of [...roads].reverse()){
- const drove=r.purpose==='pasture';
- const c=drove?'#833955':r.purpose==='grain_road'?'#bf4019':r.width>1?'#21534c':'#fff8ea';
+ const drove=r.purpose==='pasture',lane=lanes[r.purpose];
+ const c=lane?lane[1]:drove?'#833955':r.purpose==='grain_road'?'#bf4019':r.width>1?'#21534c':'#fff8ea';
  const pts=r.centerline.map(([x,z])=>[x+.5,z+.5].join(',')).join(' ');
- for(const [stroke,size] of [[r.width===1&&!drove?'#1d5248':'#fbf5d8',r.width+.55],[c,r.width]]){
-  el('polyline',{points:pts,stroke,'stroke-width':size,fill:'none','stroke-linejoin':'round','stroke-linecap':'square'},built);
+ for(const [stroke,size] of [[r.width===1&&!drove&&!lane?'#1d5248':'#fbf5d8',r.width+.55],[c,r.width]]){
+  const line=el('polyline',{points:pts,stroke,'stroke-width':size,fill:'none','stroke-linejoin':'round','stroke-linecap':'square'},built);
+  if(lane)el('title',{},line,lane[0]);
  }
 }
 function subdivide(points,fill,part){
@@ -302,15 +355,33 @@ plots.forEach((p,i)=>{
  caption(i,p.house_site||p.polygon,p.zone==='village'&&p.type!=='pasture'?'#18352c':'white','site');
  chosen.add(new Option(p.id+' · '+siteName(p.type)+' / '+p.zone,i));
 });
+spaces.forEach((space,j)=>{
+ const i=plots.length+j,[[x,z],,[r,b]]=space.polygon,w=r-x,h=b-z;
+ const name=siteName(space.type),color=spaceColor[space.type],title=groupSummary(space);
+ const patch=el('polygon',{points:space.polygon.map(q=>q.join(',')).join(' '),fill:color,
+    stroke:'#24463c','stroke-width':.32,class:'parcel publicSpace'},built);
+ el('title',{},patch,name+' · '+title);
+ patch.onclick=()=>select(i);
+ const cx=x+w/2,cz=z+h/2,long=Math.max(w,h),short=Math.min(w,h);
+ const word=long>=15?name:space.type==='village_green'?'Green':'Court';
+ el('text',{class:'spaceName',x:cx,y:cz,'text-anchor':'middle','dy':'.35em',
+    'font-size':Math.min(2.5,long/(word.length*.72),short*.65),transform:h>w?'rotate(-90 '+cx+' '+cz+')':''},built,word);
+ const button=document.createElement('button'),caption=document.createElement('span');
+ button.style.setProperty('--c',color);button.textContent=name;
+ caption.textContent=title;button.appendChild(caption);
+ button.onclick=()=>{zoom(space.zone);select(i)};
+ ui('spaces').appendChild(button);
+ chosen.add(new Option(name+' / '+space.zone,i));
+});
 if(work){
  drawWork();
  built.appendChild(workMarks);
- for(const text of built.querySelectorAll('.plotId'))built.appendChild(text);
+ for(const text of built.querySelectorAll('.plotId,.spaceName'))built.appendChild(text);
 }
 if(ok){
  for(const [x,z] of plan.checkpoint)el('rect',{x,y:z,width:1,height:1,fill:'#ffe9a0'},built);
  // Place map labels clear of plots and other labels, in the same coordinate system.
- const occupied=plots.map(p=>[...p.polygon[0],...p.polygon[2]]);
+ const occupied=sites.map(p=>[...p.polygon[0],...p.polygon[2]]);
  const font=Math.max(W,H)/55;
  for(const zone of ['village','citadel','pass']){
   const pads=plots.filter(p=>p.zone===zone && p.type!=='ruins');

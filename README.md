@@ -21,7 +21,7 @@ python3 gdmc_stage2.py lab_terrain.json --postwar --output replay.json --site-ma
 
 ### Why fields and houses go where they do
 
-The fictional postwar valley borrows from several medieval English settlements. The examples describe regional patterns. The block sizes, scores, height thresholds and single guarded road are choices for this project.
+The fictional postwar valley draws on medieval settlements in England and Central Europe. The examples describe regional patterns. The block sizes, scores, height thresholds and single guarded road are choices for this project.
 
 | Use | Historical example | Stage 2 placement and access |
 | --- | --- | --- |
@@ -55,6 +55,41 @@ Open **Site work** in `sites.html`. Green dots show mapped trunks that stay, mag
 - **Level sites.** Pick a common ground Y that moves the fewest blocks while keeping the entrance within one step of its street. A column can change by one block at most. Houses use only their front building site. Gardens, roads, waterfront landings, mills, ruins and farmland keep their original slopes. A site that cannot fit these constraints is rejected.
 - **Output.** For each prepared plot, `pad_y` is the new ground Y and `natural_entrance_height` is the surveyed entrance Y. The original terrain remains available for comparison. `site_work.trees` lists local trunk positions and `grading` lists `[x, z, original_y, target_y]`. The lab adds `site_work.changes` with local X/Z, absolute Y and before/after block IDs. This records direct writes. Keep a separate backup of your test world.
 
+### How shared streets shape the prepared town
+
+With `--postwar --prepare`, Stage 2 considers groups of sites and the roads needed to reach them. Select **Village green** or **Outer court** in the site map when either fits. The valley example contains both. The historical evidence motivates these rules. The weights and dimensions are design choices.
+
+| Evidence | Decision in the planner |
+| --- | --- |
+| The [Wharram Percy plan](https://www.english-heritage.org.uk/siteassets/home/visit/places-to-visit/wharram-percy-deserted-medieval-village/wharram-percy-deserted-medieval-village-phased-plan.pdf) shows rows of homes and a green. [Maulds Meaburn](https://historicengland.org.uk/listing/the-list/list-entry/1018934) had back lanes by the gardens. | Compare one or two rows facing a shared green, including the cost of reaching each group. A rear path needs to save at least four walking steps to a working site and justify any new tree cuts. If no green fits, put homes on other accessible lanes. |
+| [Pfaffenschlag](https://www.archeologickyatlas.cz/en/lokace/slavonice_jh_ves_pfaffenschlag) followed a stream. [Hanging Grimston](https://historicengland.org.uk/listing/the-list/list-entry/1019093/) had terraced house plots. | Favor short rows that follow a bank on tight sites. Compare slope, paving, cut and fill, and trees across the row. Grade each house separately so the village can step uphill. |
+| The [Wharram Percy survey](https://historicengland.org.uk/research/results/reports/6454/WharramPercyDesertedMedievalVillageNorthYorkshire_ArchaeologicalInvestigationandSurvey_SurveyReport) describes a road avoiding a steeper climb. [Émilien et al.](https://perso.liris.cnrs.fr/egalin/Articles/2012-villages.pdf) model terrain and curvature in procedural road planning. | Run a second A* search with a cost of 3 per turn and 5 for consecutive changes of elevation in the same direction. Take that route only within 18% of the first route's length. Check that closing the pass still separates the two settlements. |
+| [Goodrich](https://historicengland.org.uk/listing/the-list/list-entry/1014904) had a partly leveled outer ward. The [outer castle at Malbork](https://zamek.malbork.pl/en/home/visit/history-of-the-castle/years-1280-1457/) included a granary. | Try an open 5 × 5 unloading yard near the gate. A cart lane runs along two edges to serve the granary and trading site. Where this does not fit, give the two sites separate access. |
+
+### Compare saved plans
+
+Run the following from the repository folder. The last command prints one CSV row per layout.
+
+```bash
+python3 gdmc_stage2.py --demo valley --postwar --prepare --output valley.json --site-map valley.html
+python3 gdmc_stage2.py --random-map --seed 99 --postwar --prepare --output island.json --save-terrain terrain99.json --site-map island.html
+python3 gdmc_metrics.py valley.json island.json
+```
+
+For a paired test, give both versions the same saved terrain, including its tree mask. The table totals the demo valley and synthetic island seeds 42, 17, 24, 5 and 99, comparing [e17936a](https://github.com/KoseiHoriJP/gdmc-stage2/commit/e17936a1b4742e15dcae4ce3154df09e1be1c09f) with the shared-street planner. Each version chose its own sites.
+
+| Measure across six maps | Previous | Revised |
+| --- | ---: | ---: |
+| Village house sites | 29 | 58 |
+| House sites in rows of three or more | 0 | 46 |
+| Turns on the six grain roads | 96 | 58 |
+| Grain road steps | 783 | 771 |
+| Distinct blocks under all roads and footpaths | 3,871 | 4,361 |
+| Trees marked for removal | 55 | 58 |
+| Blocks cut or filled | 346 | 318 |
+
+Rows have aligned entrances facing the same way with up to two blocks between plots. Turns count centerline direction changes. The revised plans all passed cart access, local access and checkpoint closure checks. Only two fit the full court. Seeds 42 and 5 had more turns and seed 99 needed 87 blocks of leveling, up from 48. The seed 99 rear lane saved 24 walking steps between its endpoints. These six synthetic maps measure specific tradeoffs. Test a copy of the actual world before drawing conclusions about other terrain.
+
 ### Test on a Minecraft Java lab PC
 
 Use a disposable test world with GDMC HTTP running locally. Find a large area with inland water and a reachable plateau. In **Minecraft chat**, for a 192 × 192 test area, enter
@@ -84,6 +119,7 @@ The lab checks known surfaces, headroom, support under cuts and the selected tre
 ### Output for the building stage
 
 - A successful plan has `postwar.status = "planned"`. The `village` and `citadel` values in `postwar` are local road endpoints. `checkpoint` contains the three pavement cells used for the closure test. `omitted` lists optional types that did not fit.
+- In prepared mode, reserve each `public_spaces` polygon as open ground. Its `access` is on the adjacent road and `plot_ids` identify the sites it serves. A `back_lane` records `walk_steps_saved` between its ends.
 - Each plot carries a `type`, `zone`, footprint polygon, entrance, ground Y, floor limits, suitability layer and score. `road_access` is a centerline point outside the plot, or null for ruins. The main site scores use the barn and gate access points. Farm plots use the mean suitability across the whole footprint. Other scores use the plot entrance.
 - Village plots include a `height_above_water` range in blocks where inland water is known. Village houses carry `house_site` and `croft`. The wheat field carries `headland` and `strips`. These polygons partition the original plot, with the upper X and Z bounds excluded. Reserve each parent plot only once.
 - A pasture refers to its pen through `pen_id`. The road with `purpose = "pasture"` connects their access points. The meadow, pen, pasture, field and ruins reserve no building floors.

@@ -22,7 +22,7 @@ def write_site_map(path, terrain, layout, scores):
     data = dict(width=len(grid[0]), depth=len(grid), height=heights,
                 base=terrain_image(grid, heights, low, high), layers=layers,
                 origin=terrain.get("origin_xz"), plots=layout["plots"], roads=layout["roads"],
-                plan=layout["postwar"])
+                plan=layout["postwar"], public_spaces=layout.get("public_spaces", []))
     work = layout.get("site_work")
     if work is not None:
         data["site_work"] = {key: work[key] for key in ("trees", "grading", "cut_blocks", "fill_blocks")}

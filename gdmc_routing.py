@@ -94,7 +94,7 @@ def trace(parents, end):
     return path[::-1]
 
 
-def route(start, goal, allowed, height, penalties=None, *, weights=None):
+def route(start, goal, allowed, height, penalties=None, *, weights=None, turn_cost=0, grade_cost=0):
     """A* minimizes total edge cost, then prefers fewer bends among equally good routes."""
     if start not in allowed or goal not in allowed:
         return [], 0
@@ -122,8 +122,15 @@ def route(start, goal, allowed, height, penalties=None, *, weights=None):
             step = weights.get(edge_key(p, q))
             if step is None:
                 continue
-            trial = cost + step
-            turns = bends + int(heading != -1 and heading != direction)
+            turning = int(heading != -1 and heading != direction)
+            trial = cost + step + turn_cost*turning
+            if grade_cost and height(p) != height(q):
+                # Repeated steps are hard on a loaded cart, even at low altitude.
+                dx, dz = DIRECTIONS[direction]
+                previous_point = p[0]-dx, p[1]-dz
+                if heading == direction and height(p)-height(previous_point) == height(q)-height(p):
+                    trial += grade_cost
+            turns = bends + turning
             other = q, direction
             if (trial, turns) < costs.get(other, (inf, inf)):
                 costs[other] = trial, turns

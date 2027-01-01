@@ -3,10 +3,12 @@ from collections import deque
 from itertools import groupby
 from math import exp, hypot, sin
 
+from gdmc_court import try_court
+from gdmc_village import try_green, back_lane
 from gdmc_site_work import CLEAR, LEVEL, level_for, summarize, work_area
 from gdmc_regions import WOODED_BIOMES, area, regional_metrics, walk_distances
 from gdmc_routing import (DIRECTIONS, cost_field, distance, elevation_profile, neighbors,
-                          route, trace)
+                          path_cost, route, trace)
 
 # Plot frontage and depth in blocks. Width here describes the reservation, not a house design.
 SIZES = {
@@ -234,7 +236,7 @@ class Network:
     def __init__(self, survey, start, gate):
         self.s = survey
         self.start, self.gate = start, gate
-        self.roads, self.plots = [], []
+        self.roads, self.plots, self.public_spaces = [], [], []
         self.paved, self.reserved, self.clearance = set(), set(), set()
         self.centers = {VILLAGE: {start}, CITADEL: {gate}}
         self.radius = min(36, (hypot(gate[0]-start[0], gate[1]-start[1])-12)/2)
@@ -344,6 +346,15 @@ class Network:
         for p in pad:
             self.clearance.update(square(p, 1))
 
+    def reserve_space(self, kind, zone, polygon, access, plot_ids):
+        """An open space is protected from paving, construction and site work."""
+        (x, z), _, (end, bottom), _ = polygon
+        pad = area(x, z, end-x, bottom-z)
+        self.reserved.update(pad)
+        self.clearance.update(area(x-1, z-1, end-x+2, bottom-z+2))
+        self.public_spaces.append(dict(type=kind, zone=zone, polygon=polygon, access=access,
+                                       plot_ids=plot_ids))
+
     def anchor(self, role, zone, p, other):
         # Leave the approach facing the other settlement free.
         for d in sorted(DIRECTIONS, key=lambda d: -distance((p[0]+d[0], p[1]+d[1]), other)):
@@ -385,7 +396,10 @@ class Network:
                 quality += 10 * (s.height(p) - s.height(anchor))
             return 3*abs(d-target_distance) + costs[p] - quality, p
 
+        options = []
         for p in sorted(costs, key=key):
+            if options and (len(options) >= 12 or key(p)[0] > options[0][1]+8):
+                break
             if role == "meadow" and s.bank.get(p, 999) > 14:
                 continue
             if role == "pasture" and distance(p, anchor) < 5:
@@ -409,17 +423,30 @@ class Network:
                     path = trace(parents, p)
                 if any(not square(q, width//2).isdisjoint(candidate[1]) for q in path):
                     continue
-                if best is None or candidate[0]["suitability"] > best[0]["suitability"]:
+                if s.prepare:
+                    # Compare the actual pad, road width and trunk locations before clearing.
+                    plot, _ = candidate
+                    pad = work_area(plot)
+                    grade = sum(abs(plot["pad_y"]-s.height(q)) for q in pad) if "pad_y" in plot else 0
+                    built = {cell for q in path for cell in square(q, width//2)}
+                    trees = len(s.trees & ((built-self.paved) | pad))
+                    rank = key(p)[0] + 2*grade + 7*trees - plot["suitability"]/2
+                    options.append((rank, key(p)[0], candidate, path))
+                elif best is None or candidate[0]["suitability"] > best[0]["suitability"]:
                     best = candidate
-                if role not in FARM_PLOTS:
+                if not s.prepare and role not in FARM_PLOTS:
                     break
             if best:
-                if role == "pasture":
-                    best[0]["pen_id"] = pen["id"]
-                self.reserve(best)
-                self.add_road(path, width, role, zone)
-                return True
-        return False
+                options.append((0, 0, best, path))
+                break
+        if not options:
+            return False
+        _, _, selected, path = min(options, key=lambda item: item[0])
+        if role == "pasture":
+            selected[0]["pen_id"] = pen["id"]
+        self.reserve(selected)
+        self.add_road(path, width, role, zone)
+        return True
 
     def houses(self, zone, count):
         """Fill lane frontages first, extending a lane only for an underserved neighborhood."""
@@ -430,6 +457,28 @@ class Network:
 
     def fill_frontage(self, zone, count):
         anchor = self.start if zone == VILLAGE else self.gate
+        if self.s.prepare:
+            # A second pass adds homes only on unused street frontages. Rank
+            # complete pads so an empty, level plot can beat a nearer wooded one.
+            options = []
+            for p in sorted(self.centers[zone]):
+                for d in DIRECTIONS:
+                    site = self.site("house", zone, p, d, 3)
+                    if not site:
+                        continue
+                    plot = site[0]
+                    pad = work_area(plot)
+                    work = sum(abs(plot["pad_y"]-self.s.height(q)) for q in pad)
+                    penalty = 2*work + 8*len(self.s.trees & pad)
+                    options.append((penalty+distance(p, anchor), p, d))
+            for _, p, d in sorted(options):
+                site = self.site("house", zone, p, d, 3)
+                if site:
+                    self.reserve(site)
+                    count -= 1
+                    if count <= 0:
+                        break
+            return
         for p in sorted(self.centers[zone], key=lambda q: (distance(q, anchor), q)):
             for d in DIRECTIONS:
                 house = self.site("house", zone, p, d, 3)
@@ -485,6 +534,10 @@ class Network:
         right = walk_distances(self.gate, closed, height)
         if self.gate in left or not self.reserved.isdisjoint(self.paved):
             return False
+        for space in self.public_spaces:
+            side = left if space["zone"] == VILLAGE else right
+            if space["access"] not in side:
+                return False
         for plot in self.plots:
             p = plot["road_access"]
             if p is None:
@@ -507,9 +560,17 @@ class Network:
                  or self.connect("wheat_field", VILLAGE, 15, size=(8, 10)))
         if not field:
             return False
-        path, cost = route(self.start, self.gate, s.cells-self.clearance, s.height, weights=s.weights)
+        allowed = s.cells-self.clearance
+        path, cost = route(self.start, self.gate, allowed, s.height, weights=s.weights)
         if not path:
             return False
+        if s.prepare:
+            # A cart can take a slightly longer contour route to avoid tight turns
+            # or successive climbs. Keep the base metric comparable across modes.
+            other, _ = route(self.start, self.gate, allowed, s.height, weights=s.weights,
+                             turn_cost=3, grade_cost=5)
+            if other and len(other)-1 <= 1.18*(len(path)-1):
+                path, cost = other, path_cost(other, s.weights)
         self.grain_road = path
         self.add_road(path, 3, "grain_road", PASS)
         # Keep the supply route first in the public road list.
@@ -520,8 +581,9 @@ class Network:
             return False
         if not self.connect("landing", VILLAGE, 22):
             return False
-        for role, steps, width, small in (("granary", 12, 3, (5, 4)), ("market", 20, 3, (6, 5)),
-                                          ("keep", 24, 1, (5, 5))):
+        court = s.prepare and try_court(self)
+        facilities = [] if court else [("granary", 12, 3, (5, 4)), ("market", 20, 3, (6, 5))]
+        for role, steps, width, small in facilities + [("keep", 24, 1, (5, 5))]:
             if not (self.connect(role, CITADEL, steps, width)
                     or self.connect(role, CITADEL, steps//2, width, small)):
                 return False
@@ -530,10 +592,13 @@ class Network:
         if s.water_changes:
             self.connect("watermill", VILLAGE, 17)
         self.connect("workshop", VILLAGE, 15)
+        group = try_green(self) if s.prepare else None
         if any(q in s.scores["meadow"] for q in self.local[VILLAGE]):
             self.connect("meadow", VILLAGE, 20)
-        if self.connect("pen", VILLAGE, 14):
-            self.connect("pasture", VILLAGE, 15, 1)
+        if (self.connect("pen", VILLAGE, 14)
+                or (s.prepare and self.connect("pen", VILLAGE, 10, size=(5, 4)))):
+            if not self.connect("pasture", VILLAGE, 15, 1) and s.prepare:
+                self.connect("pasture", VILLAGE, 12, 1, (6, 5))
         # Reserve an abandoned cluster near the former village perimeter. It gets no traffic.
         for p in path[len(path)//6:len(path)//2]:
             for d in DIRECTIONS:
@@ -545,7 +610,12 @@ class Network:
                 break
         else:
             return False
-        self.houses(VILLAGE, 12)
+        if group:
+            back_lane(self, group)
+            count = len(self.public_spaces[-1]["plot_ids"])
+            self.fill_frontage(VILLAGE, 12-count)
+        else:
+            self.houses(VILLAGE, 12)
         self.houses(CITADEL, 5)
         occupied = any(p["type"] == "house" and p["zone"] == VILLAGE for p in self.plots)
         return occupied and self.validate(self.cut)
@@ -578,6 +648,7 @@ def plan_settlements(result, survey, score_maps=None):
     if score_maps is not None:
         score_maps.update(s.scores)
     if s.prepare:
+        result["public_spaces"] = []
         result["site_work"] = summarize([], set(), s)
     theme = result["postwar"] = {"status": "unsuitable", "attempts": 0}
     result["coverage"]["target_percent"] = None
@@ -610,6 +681,7 @@ def plan_settlements(result, survey, score_maps=None):
     main = network.roads[0]
     result["roads"], result["plots"] = network.roads, network.plots
     if s.prepare:
+        result["public_spaces"] = network.public_spaces
         result["site_work"] = summarize(network.plots, network.paved, s)
     for plot in network.plots:
         if plot["road_access"] is not None:

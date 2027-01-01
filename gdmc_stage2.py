@@ -998,6 +998,8 @@ def street_pixels(terrain, layout):
                 border = x in (left, right - 1) or z in (top, bottom - 1)
                 pixels[z][x] = tuple((2 * a + b) // 3 for a, b in zip(fill, pixels[z][x])) if outline and border else fill
 
+    for space in layout.get("public_spaces", []):
+        paint(space["polygon"], (144, 221, 113) if space["type"] == "village_green" else (255, 229, 154))
     farm_colors = {"meadow": (126, 202, 189), "pasture": (73, 128, 98), "pen": (196, 158, 114)}
     for plot in layout["plots"]:
         cap = plot.get("building_limits", {}).get("max_floors")
@@ -1016,10 +1018,12 @@ def street_pixels(terrain, layout):
             "local_link": (224, 203, 166), "collector_street": (207, 128, 85),
             "main_street": (255, 242, 207), "bridge": (208, 166, 213),
             "mountain_road": (207, 128, 85), "mountain_trail": (158, 42, 93)}
+    lane_inks = {"green_lane": (36, 117, 62), "court_lane": (128, 81, 41),
+                 "pasture": (131, 57, 85), "back_lane": (86, 64, 160)}
     for kind, color in inks.items():
         for street in layout["roads"]:
             if street["type"] == kind:
-                ink = (131, 57, 85) if street.get("purpose") == "pasture" else color
+                ink = lane_inks.get(street.get("purpose"), color)
                 for point in street["centerline"]:
                     for x, z in footprint(point, street["width"]):
                         pixels[z][x] = ink
