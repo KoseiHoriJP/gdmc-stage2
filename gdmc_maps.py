@@ -53,6 +53,7 @@ def write_stage_maps(path, terrain, layout, streets):
     links = layout["region_connections"]
     mountain_sites = layout.get("mountain_sites", [])
     query = layout.get("requested_road", {})
+    postwar = layout.get("postwar")
     profiles = []
 
     def grade_details(grade, steps):
@@ -74,9 +75,10 @@ def write_stage_maps(path, terrain, layout, streets):
                        l["elevation"]["ascent_blocks"] + l["elevation"]["descent_blocks"]))
             a, b = link["regions"]
             grade = link["elevation"]
-            profiles.append((f"Regional road · areas {a} and {b}", grade["surface_y"], "#175481",
+            title = "Grain road from barn to gate" if postwar else f"Regional road · areas {a} and {b}"
+            profiles.append((title, grade["surface_y"], "#175481",
                              *grade_details(grade, len(link["centerline"]) - 1),
-                             f"Area {a}", f"Area {b}"))
+                             "Barn" if postwar else f"Area {a}", "Gate" if postwar else f"Area {b}"))
         if mountain_sites:
             site = max(mountain_sites, key=lambda s: (s["elevation_range_y"][1], s["length_blocks"]))
             y = site["profile_y"]
@@ -109,7 +111,8 @@ def write_stage_maps(path, terrain, layout, streets):
 
     areas_png, city_png = raster(ground), raster(streets)
     reach = sum(r["junction_reachable"] for r in regions)
-    label(28, 49, "From terrain areas to a connected town", 35, 700, "#19382d")
+    title = "Riverside village and highland citadel" if postwar else "From terrain areas to a connected town"
+    label(28, 49, title, 35, 700, "#19382d")
     label(29, 80, f"{width} × {depth} Minecraft blocks · Same terrain and orientation in all three views", 18)
     street_subtitle = "Road widths and building limits on each plot"
     if query.get("status") == "found":
@@ -121,6 +124,8 @@ def write_stage_maps(path, terrain, layout, streets):
     headings = [("Terrain areas", "Terrain boundaries before road planning"),
                 ("Regional connections", "Junctions linked through selected crossings"),
                 ("Local streets and paths", street_subtitle)]
+    if postwar:
+        headings[1] = ("Grain road", "One guarded crossing" if links else "No feasible site pair")
     for index, (name, subtitle) in enumerate(headings):
         left = 28 + index * 476
         ox = left + (444 - w) / 2
@@ -199,7 +204,9 @@ def write_stage_maps(path, terrain, layout, streets):
     label(28, lower + 31, f"{len(regions)} land areas", 17, 700)
     label(504, lower + 31, f"{len(links)} regional links · {bridges} bridge{'s' if bridges != 1 else ''}", 17, 700)
     metrics = layout.get("regional_metrics", {})
-    if metrics.get("junction_pairs"):
+    if postwar and links:
+        label(504, lower + 54, f"{postwar['grain_road_steps']} steps from the barn to the gate", 14)
+    elif metrics.get("junction_pairs"):
         label(504, lower + 54, f"Mean trip {metrics['backbone_mean_trip_blocks']} → "
               f"{metrics['mean_trip_blocks']} blocks with shortcuts", 14)
     coverage = layout["coverage"]
@@ -220,6 +227,8 @@ def write_stage_maps(path, terrain, layout, streets):
     label(152, lower + 104, "Cream backbone · teal shortcuts · gray junctions lack vehicle access · diamonds mark gateways · pink triangles mark mountain plots", 15)
     label(28, lower + 133, "Street map", 15, 700)
     street_key = "Cream main roads · orange collectors · tan local streets · yellow footpaths · purple bridge decks"
+    if postwar:
+        street_key = "Cream grain road · orange cart lanes · tan local streets · yellow footpaths"
     if layout["destinations"].get("coastal_landing"):
         street_key += " · dark blue dot at the coastal landing"
     label(152, lower + 133, street_key, 15)

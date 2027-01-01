@@ -1,0 +1,206 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GDMC · The grain road</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f7f5ec;color:#173934;font:15px/1.5 system-ui,sans-serif}
+main{max-width:1300px;margin:auto;padding:26px 3.4%}header,.line,nav,.legend{display:flex;align-items:center;flex-wrap:wrap;gap:12px}
+header,.line{justify-content:space-between}small,label{font-size:11px;letter-spacing:.11em;font-weight:750;text-transform:uppercase}
+h1,h2,p{margin:0}h1,h2{font-family:Georgia,serif}h1{font-size:clamp(31px,4vw,49px);line-height:1.15}h2{font-size:24px}
+header{border-bottom:1px solid #a8b7a8;padding-bottom:15px;margin-bottom:18px}nav{margin:9px 0 15px;gap:6px}
+button,select{color:inherit;background:transparent;border:1px solid #afbeab;border-radius:5px;padding:7px 12px;font:600 14px system-ui;cursor:pointer}
+button[aria-pressed=true]{background:#194f47;color:white;border-color:#194f47}
+button:hover,select:hover{border-color:#193f37}select{width:100%;height:42px;font:14px/1.35 Arial,sans-serif;padding:0 8px;margin:6px 0 14px}
+section{display:grid;grid-template-columns:minmax(0,1fr) 265px;gap:24px}aside{border-left:1px solid #c1cbbd;padding-left:21px}
+#world{display:block;width:100%;background:#afcaca;cursor:crosshair;max-height:70vh}
+#world image{image-rendering:pixelated}#world .parcel{cursor:pointer}#world .parcel:hover{stroke:#fff;stroke-width:1}
+#read{font:13px ui-monospace,monospace;color:#374f4b;padding:10px 0;min-height:36px}
+.legend{font-size:13px;gap:6px 16px;margin-top:7px}.legend span:before{content:"";width:12px;height:12px;margin-right:6px;display:inline-block;background:var(--c);border-radius:2px;vertical-align:-1px}
+#heat{font-size:13px}#heat i{display:inline-block;width:120px;height:10px;background:linear-gradient(90deg,#e6dfc9,#f7bc59,#147461);margin:0 8px}
+#role{margin-top:12px;color:#aa401e}#desc,#status{line-height:1.48;margin:7px 0 13px}#why{font-size:14px}
+#grade{width:100%;margin:10px 0 2px}#focus{display:flex;gap:6px;margin-bottom:8px}#focus button{font-size:12px;padding:5px 9px}
+hr{border:0;border-top:1px solid #c1cbbd;margin:17px 0}#info{font-size:13px;color:#52675f;padding-top:12px}
+[hidden]{display:none!important}@media(max-width:760px){main{padding:15px}section{grid-template-columns:1fr;gap:15px}aside{padding:0;border:0}#grade{max-width:340px}button{padding:6px 9px;font-size:13px}#meta{font-size:13px}#focus button{font-size:13px}}
+</style></head><body>
+<main>
+<header><div><small>GDMC &nbsp; / &nbsp; Stage 2 &nbsp; / &nbsp; After the war</small><h1>The grain road</h1></div><p id="meta"></p></header>
+<nav aria-label="Map layers" id="layers"></nav>
+<section>
+<div>
+<div id="focus" aria-label="View"><button data-zone="">Full map</button><button data-zone="village">Village</button><button data-zone="pass">Pass</button><button data-zone="citadel">Citadel</button></div>
+<svg id="world" role="img" aria-label="Terrain and settlement plan. Choose a plot using the site list or tap the map."></svg>
+<div id="read">Select a site or point at the map to read terrain height.</div>
+<div class="legend" id="key"><span style="--c:#bf4019">Grain road</span><span style="--c:#21534c">Cart lane</span><span style="--c:#fff8ea">Path</span><span style="--c:#f7d379">Village</span><span style="--c:#b36c51">Citadel</span><span style="--c:#665578">Pass</span></div>
+<div id="heat" hidden>Low <i></i> High &nbsp; · &nbsp; Blue is water. Gray marks excluded blocks.</div>
+<p id="info"></p>
+</div>
+<aside>
+<div id="sites"><label for="selection">Reserved site</label><select id="selection"></select>
+<small id="role"></small><h2 id="name"></h2><p id="desc"></p><p id="why"></p><hr></div>
+<small>Supply route</small><h2 id="metrics"></h2>
+<svg id="grade" viewBox="0 0 250 76" aria-label="Elevation from barn yard to gate"></svg>
+<p id="status"></p><p id="omitted"></p>
+</aside>
+</section>
+</main>
+<script>
+"use strict";
+const data=__POSTWAR_PLAN__;
+const {width:W,depth:H,plan,plots,roads}=data;
+const ui=id=>document.getElementById(id),world=ui('world'), ok=plan.status==='planned';
+const layers={layout:'Road plan',citadel:'Citadel sites',village:'Village sites',farmland:'Farmland',housing:'Housing',waterfront:'Waterfront'};
+const zones={village:'Riverside village',citadel:'Highland citadel',pass:'Guarded pass'};
+const hint={
+ layout:'Plot colors identify the two settlements and the pass. The white dot marks the selected entrance. Each square on the ground represents one block.',
+ village:'A dry, level site near an inland bank gives the barn a way to serve fields and the landing.',
+ citadel:'Higher ground scores well when it is locally level. The gate also needs an accessible uphill road.',
+ farmland:'Flat land above the waterline is preferred. Slope, tree cover and poor soils reduce its score.',
+ housing:'Dry terraces with gentle slopes rank above wet banks. Houses need frontage on a finished lane.',
+ waterfront:'Work sites favor accessible ground close to the water. A watermill also needs a local change in water level.'};
+const roleText={
+ barn:'Collect the harvest here before carts leave for the citadel.',gatehouse:'Control the only vehicle route into the citadel.',
+ granary:'Unload grain inside the gate, clear of the military core.',market:'Trade beside the cart lane.',
+ wheat_field:'Keep the field intact. Carts stop at its edge.',watchtower:'Overlook the road from a short side path.',
+ ruins:'Leave these abandoned plots without a new connection.',landing:'Move goods between the bank and the village.',
+ keep:'Reach the inner stronghold on foot.',guard_post:'Keep guards within a short walk of the gate.',
+ workshop:'Reach the working bank from dry land.',watermill:'Use the drop in the nearby watercourse.',
+ stables:'Reach the service yard by cart.',house:'Face a local street.',pen:'Keep livestock off the grain field.'};
+const label=s=>s.replaceAll('_',' ').replace(/^./,c=>c.toUpperCase());
+const el=(tag,attrs,parent=world,txt='')=>{
+ const n=document.createElementNS('http://www.w3.org/2000/svg',tag);
+ for(const [k,v] of Object.entries(attrs))n.setAttribute(k,v);
+ n.textContent=txt;parent.append(n);return n;
+};
+const chosen=ui('selection'), cached={layout:data.base}, codes={};
+for(const [k,v] of Object.entries(data.layers))codes[k]=atob(v);
+let layer='layout',focus='';
+ui('meta').textContent=W+' × '+H+' blocks   /   '+plots.length+' plots   /   '+roads.length+' roads and paths';
+const coast=el('image',{width:W,height:H,href:data.base,preserveAspectRatio:'none'});
+const built=el('g',{}), marker=el('g',{'pointer-events':'none'},built);
+const labels=el('g',{'pointer-events':'none'});
+
+function thermal(k){
+ if(cached[k])return cached[k];
+ const c=document.createElement('canvas');c.width=W;c.height=H;
+ const ctx=c.getContext('2d'),im=ctx.createImageData(W,H);
+ for(let i=0;i<W*H;i++){
+  const v=codes[k].charCodeAt(i), t=Math.min(1,v/50), f=Math.max(0,(v-50)/50);
+  let rgb=[230+17*t-227*f,223-35*t-72*f,201-112*t+8*f];
+  if(v>100)rgb=v===255?[95,159,186]:[141,138,138];
+  im.data.set([...rgb,255],4*i);
+ }
+ ctx.putImageData(im,0,0);return cached[k]=c.toDataURL();
+}
+function switchLayer(k){
+ layer=k;coast.setAttribute('href',thermal(k));built.style.display=k==='layout'?'':'none';
+ ui('key').hidden=k!=='layout';ui('heat').hidden=k==='layout';ui('info').textContent=hint[k];
+ for(const b of ui('layers').children)b.setAttribute('aria-pressed',b.dataset.key===k);
+}
+function zoom(zone){
+ focus=zone;
+ labels.style.display=zone?'none':'';
+ for(const id of document.querySelectorAll('.plotId')) {
+  const i=Number(id.dataset.plot),p=plots[i];
+  const word={gatehouse:'Gate',wheat_field:'Wheat',guard_post:'Guard',watchtower:'Tower'}[p.type]||label(p.type);
+  const w=p.polygon[1][0]-p.polygon[0][0];
+  id.textContent=zone?word:p.id;
+  id.setAttribute('font-size',zone?Math.min(1.64,w/(word.length*.7)):2.18);
+  id.setAttribute('dy',zone?-.35:0);
+ }
+ let a=0,b=0,w=W,h=H;
+ if(zone){
+  const pts=plots.filter(p=>p.zone===zone).flatMap(p=>p.polygon);
+  if(zone==='pass')pts.push(...plan.checkpoint);
+  const xs=pts.map(p=>p[0]),zs=pts.map(p=>p[1]);
+  a=Math.max(0,Math.min(...xs)-8);b=Math.max(0,Math.min(...zs)-8);
+  w=Math.min(W,Math.max(...xs)+8)-a;h=Math.min(H,Math.max(...zs)+8)-b;
+ }
+ world.setAttribute('viewBox',[a,b,w,h].join(' '));world.style.aspectRatio=w+'/'+h;
+ for(const btn of ui('focus').children)btn.setAttribute('aria-pressed',btn.dataset.zone===zone);
+}
+function select(i){
+ if(!ok)return;
+ chosen.value=i;const p=plots[i],[[x,z],,[right,bottom]]=p.polygon;
+ marker.replaceChildren();
+ el('rect',{x:x-.45,y:z-.45,width:right-x+.9,height:bottom-z+.9,fill:'none',stroke:'#18352c','stroke-width':.8},marker);
+ if(p.road_access){
+  const dx=Math.sign(p.road_access[0]-p.entrance[0]), dz=Math.sign(p.road_access[1]-p.entrance[1]);
+  el('circle',{cx:p.entrance[0]+.5+dx*.5,cy:p.entrance[1]+.5+dz*.5,r:.67,fill:'white',stroke:'#1e4035','stroke-width':.24},marker);
+ }
+ ui('role').textContent=zones[p.zone];ui('name').textContent=label(p.type);
+ ui('desc').textContent=(right-x)+' × '+(bottom-z)+' blocks · Y '+p.entrance_height+' · '+p.building_limits.terrain+
+  (p.road_access?' · Road access ('+p.road_access.join(', ')+')':' · No road');
+ ui('why').textContent=(roleText[p.type]||'')+' '+label(p.suitability_layer)+' score '+p.suitability+'/100.';
+}
+for(const [k,v] of Object.entries(layers)){
+ const button=document.createElement('button');button.textContent=v;button.dataset.key=k;
+ button.onclick=()=>switchLayer(k);ui('layers').appendChild(button);
+}
+for(const b of ui('focus').children)b.onclick=()=>{
+ const z=b.dataset.zone;zoom(z);
+ if(z)select(plots.findIndex(p=>p.zone===z));
+};
+chosen.onchange=()=>{const i=Number(chosen.value);if(focus)zoom(plots[i].zone);switchLayer('layout');select(i)};
+for(const r of [...roads].reverse()){
+ const c=r.purpose==='grain_road'?'#bf4019':r.width>1?'#21534c':'#fff8ea';
+ const pts=r.centerline.map(([x,z])=>[x+.5,z+.5].join(',')).join(' ');
+ for(const [stroke,size] of [[r.width===1?'#1d5248':'#fbf5d8',r.width+.55],[c,r.width]]){
+  el('polyline',{points:pts,stroke,'stroke-width':size,fill:'none','stroke-linejoin':'round','stroke-linecap':'square'},built);
+ }
+}
+plots.forEach((p,i)=>{
+ const [[x,z],,[end,bottom]]=p.polygon;
+ const color={village:'#f7d379',pass:'#665578',citadel:'#b36c51'}[p.zone];
+ const rect=el('rect',{x,y:z,width:end-x,height:bottom-z,fill:color,stroke:'#554e39','stroke-width':.32,class:'parcel'},built);
+ el('title',{},rect,p.id+' · '+label(p.type));
+ rect.onclick=()=>select(i);
+ el('text',{class:'plotId','data-plot':i,x:(x+end)/2,y:(z+bottom)/2+.76,'font-size':2.18,'font-weight':800,'text-anchor':'middle',
+   'pointer-events':'none',fill:p.zone==='village'?'#18352c':'white'},built,p.id);
+ chosen.add(new Option(p.id+' · '+label(p.type)+' / '+p.zone,i));
+});
+if(ok){
+ for(const [x,z] of plan.checkpoint)el('rect',{x,y:z,width:1,height:1,fill:'#ffe9a0'},built);
+ // Place map labels clear of plots and other labels, in the same coordinate system.
+ const occupied=plots.map(p=>[...p.polygon[0],...p.polygon[2]]);
+ const font=Math.max(W,H)/55;
+ for(const zone of ['village','citadel','pass']){
+  const pads=plots.filter(p=>p.zone===zone && p.type!=='ruins');
+  const pts=pads.flatMap(p=>p.polygon);
+  const xs=pts.map(p=>p[0]), zs=pts.map(p=>p[1]);
+  const text=zone==='pass'?'Checkpoint':zones[zone];
+  const half=Math.min(W/2,font*text.length*.31);
+  const x=Math.max(half,Math.min(W-half,(Math.min(...xs)+Math.max(...xs))/2));
+  const ys=[Math.min(...zs)-font*1.1,Math.max(...zs)+font*1.4];
+  if(zone==='pass')ys[0]-=font*1.25;
+  const y=ys.find(v=>v>font && v<H-font/2 && !occupied.some(([a,b,c,d])=>
+   x+half>a && x-half<c && v+font*.4>b && v-font<d));
+  if(y===undefined)continue;
+  occupied.push([x-half,y-font,x+half,y+font*.4]);
+  el('text',{x,y,'text-anchor':'middle','font-size':font,'font-weight':750,fill:'#173934',
+    'paint-order':'stroke',stroke:'#fffdf2','stroke-width':font*.24},labels,text);
+ }
+ built.appendChild(marker);select(0);
+ const g=roads[0].elevation,levels=g.surface_y,lo=Math.min(...levels),hi=Math.max(...levels);
+ const xy=levels.map((v,i)=>[6+236*i/(levels.length-1),56-34*(v-lo)/Math.max(hi-lo,1)].join(',')).join(' ');
+ el('polygon',{points:'6,62 '+xy+' 242,62',fill:'#f5ddc7'},ui('grade'));
+ el('polyline',{points:xy,stroke:'#bf4019','stroke-width':2,fill:'none'},ui('grade'));
+ for(const [x,y,i] of [[6,44,0],[214,13,levels.length-1]])el('text',{x,y,fill:'#173934','font-size':11},ui('grade'),'Y '+levels[i]);
+ ui('metrics').textContent=plan.grain_road_steps+' steps';
+ ui('status').textContent=g.ascent_blocks+' blocks up · '+g.descent_blocks+' down. Closing the checkpoint separates the village and citadel. Local routes stay connected.';
+ ui('omitted').textContent=plan.omitted.length?'No suitable site for '+plan.omitted.map(s=>s.replaceAll('_',' ')).join(', ')+'.':'';
+}else{
+ ui('sites').hidden=true;ui('focus').hidden=true;ui('grade').hidden=true;
+ ui('metrics').textContent='No feasible plan';ui('status').textContent=plan.reason;
+}
+function inspect(e){
+ const m=world.getScreenCTM();if(!m)return;
+ const p=new DOMPoint(e.clientX,e.clientY).matrixTransform(m.inverse());
+ const x=Math.floor(p.x),z=Math.floor(p.y);
+ if(x<0||z<0||x>=W||z>=H)return;
+ const v=codes[layer==='layout'?'village':layer].charCodeAt(z*W+x);
+ const extra=v===255?'Water':v===254?'Excluded':layer==='layout'?'':layers[layer]+' · '+v+'/100';
+ ui('read').textContent='X '+x+'  Z '+z+'  Y '+data.height[z][x]+'   '+extra+
+  (data.origin?'   World X '+(x+data.origin[0])+' Z '+(z+data.origin[1]):'');
+}
+world.onpointermove=inspect;world.onclick=inspect;zoom('');switchLayer('layout');
+</script></body></html>

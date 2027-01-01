@@ -5,6 +5,7 @@ Overworld is open in GDMC HTTP 1.8.4. In Minecraft chat, set the test area first
     /buildarea set ~-32 -64 ~-32 ~31 319 ~31
 """
 
+import argparse
 import json
 import sys
 from dataclasses import dataclass
@@ -42,6 +43,7 @@ STYLES = {
     "mountain_road": (2, "polished_andesite", (235, 145, 68)),
     "side_street": (1, "cobblestone", (245, 213, 161)),
     "local_link": (1, "cobblestone", (245, 213, 161)),
+    "footpath": (0, "packed_mud", (255, 201, 0)),
     "mountain_trail": (0, "packed_mud", (255, 201, 0)),
     "waterfront_path": (0, "packed_mud", (255, 201, 0)),
 }
@@ -145,10 +147,33 @@ def survey(area):
     return terrain, columns
 
 
-def preview(area, terrain, columns):
+def preview(area, terrain, columns, *, postwar=False):
+    scores = {} if postwar else None
+    if postwar:
+        # Unknown surfaces, structures, lava and blocked headroom must be excluded
+        # before routing. Keep real water for the shoreline survey.
+        def blocked(sample):
+            ground, feet, head = sample
+            if ground in WET:
+                return ground == "minecraft:lava"
+            return ground not in GROUND or feet not in HEADROOM or head not in HEADROOM
+
+        terrain["blocked_mask"] = [[blocked(columns[x, z]) for x in range(area.width)]
+                                   for z in range(area.depth)]
+        (OUTPUT / "lab_terrain.json").write_text(json.dumps(terrain), encoding="utf-8")
     layout = plan_layout(terrain["heightmap"], terrain["biome_map"], terrain["water_mask"],
-                         allow_bridge=False)
+                         postwar=postwar, blocked_mask=terrain.get("blocked_mask") if postwar else None,
+                         score_maps=scores)
     layout["origin_xz"] = terrain["origin_xz"]
+    if postwar:
+        from gdmc_site_map import write_site_map
+        write_site_map(OUTPUT / "lab_sites.html", terrain, layout, scores)
+        print(f"Open {OUTPUT / 'lab_sites.html'} for sites, the road and suitability layers.")
+        theme = layout["postwar"]
+        if theme["status"] != "planned":
+            print(theme["reason"])
+        else:
+            print(f"Guarded road: {theme['grain_road_steps']} steps. Both local networks verified.")
     # Only the roads will be built. Draw the actual material choices over bare terrain.
     pixels = street_pixels(terrain, dict(layout, plots=[], roads=[]))
     styles = {}
@@ -180,6 +205,8 @@ def preview(area, terrain, columns):
     print(f"{len(layout['regions'])} terrain areas, {len(layout['roads'])} road/path segments.")
     print(f"Open {OUTPUT / 'lab_preview.png'}")
     print(f"{len(work)} ground blocks to replace. Red marks {len(skipped)} skipped positions.")
+    if postwar and skipped:
+        raise RuntimeError("The protected road would have gaps. No blocks placed.")
     return work
 
 
@@ -206,13 +233,18 @@ def build(area, terrain, columns, work):
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--postwar", action="store_true",
+                        help="Select a large area with a river or lake, a dry bank and a reachable plateau.")
+    args = parser.parse_args()
     print("Looking for a Minecraft Java test world on this PC...")
     area = build_area()
     print(f"Reading {area.width} x {area.depth} blocks from X={area.x}, Z={area.z} in the Overworld.")
     terrain, columns = survey(area)
-    work = preview(area, terrain, columns)
+    work = preview(area, terrain, columns, postwar=args.postwar)
     if not work:
-        print("Nothing to pave here. Try an open plain with some gentle slopes.")
+        print("No road blocks to place." if args.postwar else
+              "Nothing to pave here. Try an open plain with some gentle slopes.")
         return
     answer = input("Only in a disposable test world: type BUILD to pave, or press Enter for preview only. ")
     if answer.strip() != "BUILD":

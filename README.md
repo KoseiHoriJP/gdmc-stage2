@@ -2,6 +2,61 @@
 
 Stage 2 divides a Minecraft map into terrain regions, connects their junctions and grows local streets. The planner reads the actual ground height in every district. A high plateau can carry a level road. A short, steep bank can change a route even when every block is labeled plains.
 
+## Postwar mode · one road supplies the citadel
+
+Run this from the extracted repository folder. The built-in example uses only Python 3 and needs no Minecraft server or terrain download.
+
+```bash
+python3 gdmc_stage2.py --demo valley --postwar --output layout.json --site-map sites.html
+```
+
+Open `sites.html` locally in a browser. On Linux run `xdg-open sites.html`. On macOS run `open sites.html`. Choose **Village**, **Pass** or **Citadel** to zoom in. Select a plot to see its purpose, entrance, dimensions and access. The layer buttons show terrain suitability on a 0–100 scale. Use **Road plan** to return to the actual reservations.
+
+To try a generated island with an inland lake, or repeat a captured survey, run either command.
+
+```bash
+python3 gdmc_stage2.py --random-map --seed 42 --postwar --output island.json --site-map island.html
+python3 gdmc_stage2.py lab_terrain.json --postwar --output replay.json --site-map replay.html
+```
+
+### Planning rules
+
+1. Keep the terrain regions. Score sites for the village, citadel, fields, housing and waterfront using elevation, local relief, vegetation and distance to inland water. The village needs dry land above a river or lake. The citadel gate needs at least four blocks of height advantage and 44 blocks of horizontal separation.
+2. Compare connected pairs by terrain cost, usable space, height and separation. Try up to 16 pairs, reserving a barn and a gatehouse at their road access points. A* chooses the three-block-wide supply road around those reservations.
+3. Choose a checkpoint on a straight stretch. Reserve a watchtower on the same level or higher with a terrain sightline, a short path and space for abandoned houses near the village. Ruins receive no new road.
+4. Link the field and landing to the barn, and the market and granary to the gate. The keep has a footpath. Add supporting sites where space permits. A watermill needs a change in the nearby water surface. Fit houses along lanes, extending a lane when housing space is scarce.
+5. Validate the cart route from field to granary. Remove the full width of the checkpoint in a copy of the paved grid, including footpaths. Reject any bypass or loss of local access. The check concerns generated roads and paths. Players can still travel across open ground.
+
+Terrain scores are heuristics. Exact placement also checks clear footprints, height variation, plot conflicts and access. Crop suitability uses biome and terrain as proxies for soil quality. A heightmap alone cannot establish river flow, tree clearance or flood risk.
+
+### Test on a Minecraft Java lab PC
+
+Use a disposable test world with GDMC HTTP running locally. Find a large area with inland water and a reachable plateau. In **Minecraft chat**, for a 192 × 192 test area, enter
+
+```text
+/buildarea set ~-96 -64 ~-96 ~95 319 ~95
+```
+
+Leave the world unpaused. In the **terminal**, from the extracted project folder, run
+
+```bash
+python3 gdmc_lab.py --postwar
+```
+
+The lab runner samples the ground and two blocks of headroom. It excludes unsafe road cells before routing, saves the input to `lab_terrain.json`, and writes `lab_sites.html`, `lab_layout.json` and `lab_preview.png` beside the script. Each run replaces these local previews. Press Enter for preview only. Typing `BUILD` confirms paving in this test world. It places only road surfaces and paths. Building construction belongs to a later stage. A failed placement can leave a partial road.
+
+### Output for the building stage
+
+- A successful plan has `postwar.status = "planned"`. The `village` and `citadel` values in `postwar` are local road endpoints. `checkpoint` contains the three pavement cells used for the closure test. `omitted` lists optional types that did not fit.
+- Each plot carries a `type`, `zone`, footprint polygon, entrance, ground Y, floor limits, suitability layer and score. `road_access` is a centerline point outside the plot, or null for ruins. The main site scores use the barn and gate access points. Other scores use the plot entrance.
+- Road records include `purpose`, `zone`, `width`, `centerline` and `elevation`. The first is the grain road. `region_connections` and `regional_metrics` describe that one inter-settlement link. Coverage is measured without a target.
+- A survey can return `postwar.status = "unsuitable"` with a reason and empty roads and plots. Try another area when the search finds no fit. The lab will not offer to pave.
+- The optional `blocked_mask[z][x]` uses true for unusable cells. For saved captures add `origin_xz` to local coordinates to recover world X and Z. The planner expects ground Y, with water level recorded at the surface.
+- Postwar mode uses an overland connection. Omit `--bridge`, `--coverage`, `--route` and `--shortcut-budget`. The original generator and all of its options remain available without `--postwar`.
+
+Run the regression tests with `python3 -m unittest discover -v`.
+
+
 ## Explore roads across the whole island
 
 On seed 42 the generator lays out 76 roads and paths across the island. The map opens with a trip from **Plains 12 to Woodland 7**. Both junctions are at Y 65. The blue route follows low ground along the western side of the island, while the purple route takes a shorter crossing that reaches Y 72.
