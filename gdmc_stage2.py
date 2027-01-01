@@ -246,7 +246,7 @@ def requested_road(endpoints, road_cells, weights, links, occupied_plots, surfac
 
 def plan_layout(heightmap, biome_map, water_mask=None, *, allow_bridge=False,
                 coverage_target=DEFAULT_COVERAGE, shortcut_budget=None, route_between=None,
-                postwar=False, blocked_mask=None, score_maps=None):
+                postwar=False, blocked_mask=None, score_maps=None, prepare=False, tree_mask=None):
     """Return road segments, buildable plots, and selected road destinations."""
     if not 0 < coverage_target <= 100:
         raise ValueError("Coverage must be greater than zero and at most 100 percent.")
@@ -259,7 +259,11 @@ def plan_layout(heightmap, biome_map, water_mask=None, *, allow_bridge=False,
         raise ValueError("Postwar planning chooses a single overland road. Omit bridges, shortcuts and custom routes.")
     if not postwar and blocked_mask is not None:
         raise ValueError("The blocked mask requires postwar planning.")
-    for grid in (heightmap, biome_map, water_mask, blocked_mask):
+    if prepare and not postwar:
+        raise ValueError("Site preparation requires postwar planning.")
+    if tree_mask is not None and not prepare:
+        raise ValueError("Tree locations require site preparation.")
+    for grid in (heightmap, biome_map, water_mask, blocked_mask, tree_mask):
         if grid is not None and (len(grid) != rows or any(len(row) != cols for row in grid)):
             raise ValueError("All terrain grids must have the same rectangular shape.")
 
@@ -364,6 +368,16 @@ def plan_layout(heightmap, biome_map, water_mask=None, *, allow_bridge=False,
     travel, foot_weights = survey_edges(land, height)
     street_penalties = {p: 2 * any(word in biome(p) for word in WOODED_BIOMES)
                         + max(0, 4 - shore_distance.get(p, 4)) for p in road_cells}
+    trees = set()
+    if prepare and tree_mask is not None:
+        trees = {(x, z) for z, row in enumerate(tree_mask) for x, value in enumerate(row)
+                 if value and (x, z) in land and (x, z) not in blocked}
+        # Price each affected trunk across the full width of a cart lane.
+        for tree in trees:
+            for p in footprint(tree, ROAD_WIDTH):
+                if p in street_penalties:
+                    street_penalties[p] += 2
+        foot_weights = with_site_costs(foot_weights, {p: 4 for p in trees})
     street_weights = with_site_costs(travel, street_penalties)
 
     if postwar:
@@ -373,7 +387,7 @@ def plan_layout(heightmap, biome_map, water_mask=None, *, allow_bridge=False,
             return building_limits(pad, height, site_kinds, relief)
 
         survey = Survey(land - blocked, water - sea - blocked, road_cells, height, biome, relief,
-                        limits, region_at, street_weights, foot_weights)
+                        limits, region_at, street_weights, foot_weights, prepare, trees)
         plan_settlements(result, survey, score_maps)
         if result["roads"]:
             start = result["postwar"]["village"]
@@ -1028,6 +1042,8 @@ def main():
     parser.add_argument("--seed", type=int, help="Reproduce a --random-map terrain by seed.")
     parser.add_argument("--postwar", action="store_true",
                         help="Place a farming village and a citadel with one guarded grain road.")
+    parser.add_argument("--prepare", action="store_true",
+                        help="With --postwar, plan small flat building pads and selective tree clearing.")
     parser.add_argument("--site-map", type=Path, metavar="SITES.html",
                         help="Explore postwar plots, roads and terrain suitability maps offline.")
     parser.add_argument("--bridge", action="store_true", help="Plan a bridge if a suitable crossing exists.")
@@ -1048,6 +1064,8 @@ def main():
     parser.add_argument("--road-map", type=Path, metavar="ROADS.html",
                         help="Write an offline interactive map of every road and path, with elevation profiles.")
     args = parser.parse_args()
+    if args.prepare and not args.postwar:
+        parser.error("Use --prepare together with --postwar.")
     if args.postwar and (args.bridge or args.route or args.shortcut_budget is not None or args.coverage):
         parser.error("--postwar chooses one overland route. Omit --bridge, --route, --shortcut-budget and --coverage.")
     if args.site_map:
@@ -1088,10 +1106,14 @@ def main():
         opener = gzip.open if args.terrain.suffix.lower() == ".gz" else open
         with opener(args.terrain, "rt", encoding="utf-8") as source:
             terrain = json.load(source)
+    if args.prepare and not args.terrain:
+        from gdmc_site_work import demo_trees
+        terrain["tree_mask"] = demo_trees(terrain, terrain.get("terrain_seed", 42))
     scores = {} if args.site_map else None
     layout = plan_layout(
         terrain["heightmap"], terrain["biome_map"], terrain.get("water_mask"),
         postwar=args.postwar, blocked_mask=terrain.get("blocked_mask") if args.postwar else None,
+        prepare=args.prepare, tree_mask=terrain.get("tree_mask") if args.prepare else None,
         score_maps=scores, allow_bridge=args.bridge, coverage_target=args.coverage or DEFAULT_COVERAGE,
         shortcut_budget=args.shortcut_budget,
         route_between=(args.route[:2], args.route[2:]) if args.route else None,
@@ -1119,6 +1141,10 @@ def main():
             return
         print(f"Village {plan['village']} to citadel {plan['citadel']}: {plan['grain_road_steps']} steps. "
               f"One guarded crossing verified. {len(layout['plots'])} plots, {len(layout['roads'])} roads and paths.")
+        if args.prepare:
+            work = layout["site_work"]
+            print(f"Site work: {len(work['trees'])} trees, {work['cut_blocks']} blocks cut, "
+                  f"{work['fill_blocks']} blocks filled.")
         if plan["omitted"]:
             print("No suitable site for:", ", ".join(plan["omitted"]))
         return

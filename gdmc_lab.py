@@ -147,23 +147,32 @@ def survey(area):
     return terrain, columns
 
 
-def preview(area, terrain, columns, *, postwar=False):
+def preview(area, terrain, columns, *, postwar=False, prepare=False):
+    inspector = None
+    if prepare:
+        if not postwar:
+            raise ValueError("Use site preparation with postwar mode.")
+        from gdmc_prepare_lab import Inspector
+        inspector = Inspector(area, terrain, columns, request, GROUND, HEADROOM)
     scores = {} if postwar else None
     if postwar:
         # Unknown surfaces, structures, lava and blocked headroom must be excluded
         # before routing. Keep real water for the shoreline survey.
-        def blocked(sample):
-            ground, feet, head = sample
+        def blocked(x, z):
+            ground, feet, head = columns[x, z]
             if ground in WET:
                 return ground == "minecraft:lava"
+            if inspector:
+                return ground not in GROUND or not inspector.clearable(x, z)
             return ground not in GROUND or feet not in HEADROOM or head not in HEADROOM
 
-        terrain["blocked_mask"] = [[blocked(columns[x, z]) for x in range(area.width)]
+        terrain["blocked_mask"] = [[blocked(x, z) for x in range(area.width)]
                                    for z in range(area.depth)]
         (OUTPUT / "lab_terrain.json").write_text(json.dumps(terrain), encoding="utf-8")
     layout = plan_layout(terrain["heightmap"], terrain["biome_map"], terrain["water_mask"],
                          postwar=postwar, blocked_mask=terrain.get("blocked_mask") if postwar else None,
-                         score_maps=scores)
+                         score_maps=scores, prepare=prepare,
+                         tree_mask=terrain.get("tree_mask") if prepare else None)
     layout["origin_xz"] = terrain["origin_xz"]
     if postwar:
         from gdmc_site_map import write_site_map
@@ -174,7 +183,7 @@ def preview(area, terrain, columns, *, postwar=False):
             print(theme["reason"])
         else:
             print(f"Guarded road: {theme['grain_road_steps']} steps. Both local networks verified.")
-    # Only the roads will be built. Draw the actual material choices over bare terrain.
+    # Preview actual road materials. Site work is shown in the interactive map.
     pixels = street_pixels(terrain, dict(layout, plots=[], roads=[]))
     styles = {}
     for road in layout["roads"]:
@@ -191,7 +200,8 @@ def preview(area, terrain, columns, *, postwar=False):
         target = "minecraft:" + material
         if ground == target:
             pixels[z][x] = color
-        elif ground in GROUND and feet in HEADROOM and head in HEADROOM:
+        elif ground in GROUND and (inspector.clearable(x, z) if inspector else
+                                    feet in HEADROOM and head in HEADROOM):
             pixels[z][x] = color
             work[x, z] = {"x": area.x + x, "y": terrain["heightmap"][z][x],
                           "z": area.z + z, "id": target}
@@ -199,20 +209,30 @@ def preview(area, terrain, columns, *, postwar=False):
             skipped.append([x, z])
             pixels[z][x] = (209, 31, 70)
     layout["skipped_road_cells"] = skipped
+    prepared = None
+    if inspector and not skipped:
+        prepared = inspector.plan(layout, work)
+        info = layout["site_work"]
+        print(f"Site work: {len(info['trees'])} trees, {info['cut_blocks']} cuts, "
+              f"{info['fill_blocks']} fills. {len(prepared.changes)} total block changes including roads.")
+        print("Review Site work in lab_sites.html and the exact edits in lab_layout.json.")
     (OUTPUT / "lab_layout.json").write_text(json.dumps(layout, indent=2), encoding="utf-8")
     scale = max(1, min(16, 1024 // max(area.width, area.depth)))
     (OUTPUT / "lab_preview.png").write_bytes(png_bytes(pixels, scale))
     print(f"{len(layout['regions'])} terrain areas, {len(layout['roads'])} road/path segments.")
     print(f"Open {OUTPUT / 'lab_preview.png'}")
-    print(f"{len(work)} ground blocks to replace. Red marks {len(skipped)} skipped positions.")
+    print(f"{len(work)} road blocks to replace. Red marks {len(skipped)} skipped positions.")
     if postwar and skipped:
         raise RuntimeError("The protected road would have gaps. No blocks placed.")
-    return work
+    return prepared if prepared is not None else work
 
 
 def build(area, terrain, columns, work):
     if build_area() != area or read_heights(area) != terrain["heightmap"]:
         raise RuntimeError("The area or terrain changed. Run again for a new preview.")
+    if not isinstance(work, dict):
+        from gdmc_prepare_lab import place
+        return place(area, work, request, build_area)
     current = surface_samples(area, terrain["heightmap"], "/blocks", 3)
     if any(current[cell] != columns[cell] for cell in work):
         raise RuntimeError("The ground or headroom changed. Run again for a new preview.")
@@ -236,24 +256,29 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--postwar", action="store_true",
                         help="Select a large area with a river or lake, a dry bank and a reachable plateau.")
+    parser.add_argument("--prepare", action="store_true",
+                        help="Preview clearing trees, leveling building sites and paving with --postwar.")
     args = parser.parse_args()
+    if args.prepare and not args.postwar:
+        parser.error("Use --prepare together with --postwar.")
     print("Looking for a Minecraft Java test world on this PC...")
     area = build_area()
     print(f"Reading {area.width} x {area.depth} blocks from X={area.x}, Z={area.z} in the Overworld.")
     terrain, columns = survey(area)
-    work = preview(area, terrain, columns, postwar=args.postwar)
+    work = preview(area, terrain, columns, postwar=args.postwar, prepare=args.prepare)
     if not work:
         print("No road blocks to place." if args.postwar else
               "Nothing to pave here. Try an open plain with some gentle slopes.")
         return
-    answer = input("Only in a disposable test world: type BUILD to pave, or press Enter for preview only. ")
+    action = "clear marked trees, grade sites and pave" if args.prepare else "pave"
+    answer = input(f"Disposable test worlds only. Type BUILD to {action}, or press Enter for preview only. ")
     if answer.strip() != "BUILD":
         print("Preview only. No blocks placed.")
         return
     try:
         build(area, terrain, columns, work)
     except (RuntimeError, KeyboardInterrupt) as error:
-        raise RuntimeError(f"{error} Build stopped. Check the world for partial roads before retrying.") from error
+        raise RuntimeError(f"{error} Build stopped. Check for partial terrain and road edits before retrying.") from error
 
 
 if __name__ == "__main__":

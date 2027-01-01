@@ -41,6 +41,20 @@ The fictional postwar valley borrows from several medieval English settlements. 
 
 Terrain scores are estimates. The planner uses the nearest inland water surface as a local height reference. The survey cannot establish seasonal flood risk, soil fertility, river flow or real crop yields. A plot is a land reservation. Stage 2 does not plant crops, place animals or build houses.
 
+### Make room for a village
+
+Use `--postwar --prepare` for selective tree clearing and level building sites. To see an offline example, run
+
+```bash
+python3 gdmc_stage2.py --demo valley --postwar --prepare --output layout.json --site-map sites.html
+```
+
+Open **Site work** in `sites.html`. Green dots show mapped trunks that stay, magenta crosses mark removals, red cells need cutting and blue cells need filling. Choose **Village** and select the workshop to see the proposed ground level. Switch to **Road plan** to hide the work overlay.
+
+- **Tree clearing.** Road costs include trees across the full width so a small detour can save a tree. Only trunks inside a final street, path, active building site, landing, field or pen are marked. Trees in rear gardens and unused land stay. The synthetic examples add a repeatable tree map. For an imported survey, provide `tree_mask[z][x]` for removable trunks and `blocked_mask[z][x]` for protected objects. With no tree mask, the planner assumes no known trunks. A forest biome alone never authorizes removing a block.
+- **Level sites.** Pick a common ground Y that moves the fewest blocks while keeping the entrance within one step of its street. A column can change by one block at most. Houses use only their front building site. Gardens, roads, waterfront landings, mills, ruins and farmland keep their original slopes. A site that cannot fit these constraints is rejected.
+- **Output.** For each prepared plot, `pad_y` is the new ground Y and `natural_entrance_height` is the surveyed entrance Y. The original terrain remains available for comparison. `site_work.trees` lists local trunk positions and `grading` lists `[x, z, original_y, target_y]`. The lab adds `site_work.changes` with local X/Z, absolute Y and before/after block IDs. This records direct writes. Keep a separate backup of your test world.
+
 ### Test on a Minecraft Java lab PC
 
 Use a disposable test world with GDMC HTTP running locally. Find a large area with inland water and a reachable plateau. In **Minecraft chat**, for a 192 × 192 test area, enter
@@ -55,7 +69,17 @@ Leave the world unpaused. In the **terminal**, from the extracted project folder
 python3 gdmc_lab.py --postwar
 ```
 
-The lab runner samples the ground and two blocks of headroom. It excludes unsafe road cells before routing, saves the input to `lab_terrain.json`, and writes `lab_sites.html`, `lab_layout.json` and `lab_preview.png` beside the script. Each run replaces these local previews. Press Enter for preview only. Typing `BUILD` confirms paving in this test world. It places only road surfaces and paths. Building construction belongs to a later stage. A failed placement can leave a partial road.
+The command above paves only roads and paths. To include tree removal and leveling, use this command instead.
+
+```bash
+python3 gdmc_lab.py --postwar --prepare
+```
+
+Open `lab_sites.html` to review the plan. Check the proposed block changes in `lab_layout.json`. The run also saves `lab_terrain.json` and a road preview in `lab_preview.png`. Each run replaces these files. **Press Enter for preview only.** Typing `BUILD` applies the selected mode to the current world. The script does not construct buildings.
+
+The optional survey inspects block states using [GDMC HTTP](https://github.com/Niels-NTG/gdmc_http_interface/blob/v1.8.4/docs/Endpoints.md). It looks for straight, single-stem oak, birch and spruce trees 3–10 logs tall on soil, with matching natural leaves. Branches, nests, nearby structures, missing state information or an incomplete survey can rule out clearing. It checks the immediate surroundings. A player-built tree could resemble a natural one. Low natural leaves in the way may be trimmed. Remaining leaves can decay through normal Minecraft updates.
+
+The lab checks known surfaces, headroom, support under cuts and the selected trees. It rechecks the build area, heights and affected blocks before writing, then reads back the edits. Keep the world unpaused and avoid other edits while it runs. An interrupted build can leave partial changes. Use a fresh copy of your world for testing.
 
 ### Output for the building stage
 

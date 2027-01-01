@@ -23,6 +23,15 @@ def write_site_map(path, terrain, layout, scores):
                 base=terrain_image(grid, heights, low, high), layers=layers,
                 origin=terrain.get("origin_xz"), plots=layout["plots"], roads=layout["roads"],
                 plan=layout["postwar"])
+    work = layout.get("site_work")
+    if work is not None:
+        data["site_work"] = {key: work[key] for key in ("trees", "grading", "cut_blocks", "fill_blocks")}
+        if terrain.get("tree_mask") is not None:
+            marked = set(map(tuple, work["trees"]))
+            data["site_work"]["kept"] = [
+                (x, z) for z, row in enumerate(terrain["tree_mask"])
+                for x, trunk in enumerate(row) if trunk and (x, z) not in marked
+            ]
     template = Path(__file__).with_name("gdmc_site_map.html.in").read_text(encoding="utf-8")
     payload = json.dumps(data, separators=(",", ":")).replace("<", "\\u003c")
     path.write_text(template.replace("__POSTWAR_PLAN__", payload), encoding="utf-8")

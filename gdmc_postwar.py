@@ -3,6 +3,7 @@ from collections import deque
 from itertools import groupby
 from math import exp, hypot, sin
 
+from gdmc_site_work import CLEAR, LEVEL, level_for, summarize, work_area
 from gdmc_regions import WOODED_BIOMES, area, regional_metrics, walk_distances
 from gdmc_routing import (DIRECTIONS, cost_field, distance, elevation_profile, neighbors,
                           route, trace)
@@ -71,7 +72,7 @@ def flood_bank(land, water):
     return bank, source
 
 
-def score_land(land, cells, water, height, biome, relief):
+def score_land(land, cells, water, height, biome, relief, prepare=False, trees=()):
     """Rank local terrain first. Exact plot fit, access and network tests are separate."""
     bank, source = flood_bank(land, water)
     scores = {key: {} for key in LAYERS}
@@ -97,16 +98,20 @@ def score_land(land, cells, water, height, biome, relief):
                                             - 3 * abs(above-3) + 8 * ("river" in biome(wet)))
         if dry and d >= 3 and relief[p] <= 5:
             scores["housing"][p] = max(0, ease + 52 - min(12, max(0, d-25)))
-        if wet is not None and not poor_soil and not forest:
-            if low_bank and above >= 0 and relief[p] <= 5:
+        if wet is not None and not poor_soil and (not forest or prepare):
+            if low_bank and above >= 0 and relief[p] <= 5 and not forest and p not in trees:
                 scores["meadow"][p] = max(0, ease + 52 - 3 * abs(d-3))
             if dry and d >= 4 and above <= 10 and relief[p] <= 5:
                 scores["farmland"][p] = max(0, ease + 52 - abs(d-19) - 3 * abs(above-3))
-            if dry and d >= 5 and relief[p] <= 10:
+            if dry and d >= 5 and relief[p] <= 10 and not forest:
                 # Prefer the edge of the arable land or a gentle slope for grazing.
                 scores["pasture"][p] = max(0, 100 - 4*abs(relief[p]-3) - 2*max(0, 24-d) - 8*step)
         if d <= 8 and -1 <= above <= 5:
             scores["waterfront"][p] = max(0, ease + 52 - 6 * (d-1) - 4 * abs(above-1))
+        if p in trees:
+            for key in ("village", "citadel", "housing", "farmland", "pasture", "waterfront"):
+                if p in scores[key]:
+                    scores[key][p] = max(0, scores[key][p]-12)
     return scores, bank, source
 
 
@@ -269,7 +274,7 @@ class Network:
         dx, dz = direction
         if role != "ruins":
             edge = p[0] + dx * (width//2), p[1] + dz * (width//2)
-            if abs(s.height(edge) - s.height(door)) > 1:
+            if not (s.prepare and role in LEVEL) and abs(s.height(edge) - s.height(door)) > 1:
                 return None
         layer = SCORE_FOR.get(role, "citadel")
         if zone == VILLAGE and role in ("barn", "house") and not pad <= s.scores["housing"].keys():
@@ -315,6 +320,20 @@ class Network:
             plot["headland"], plot["strips"] = open_field(poly, direction)
         if role == "house" and zone == VILLAGE:
             plot["house_site"], plot["croft"] = split_front(poly, direction, 5)
+        if s.prepare:
+            if role in LEVEL:
+                target = level_for(plot, s, edge)
+                if target is None:
+                    return None
+                plot.update(pad_y=target, natural_entrance_height=plot["entrance_height"],
+                            entrance_height=target)
+                if "height_above_water" in plot:
+                    foundation = work_area(plot)
+                    margins = [(target if q in foundation else s.height(q))-s.height(s.source[q])
+                               for q in pad]
+                    plot["height_above_water"] = [min(margins), max(margins)]
+            if role not in CLEAR and role != "ruins" and not pad.isdisjoint(s.trees):
+                return None
         return plot, pad
 
     def reserve(self, candidate):
@@ -534,11 +553,14 @@ class Network:
 
 class Survey:
     """Read-only terrain shared by all attempts to place the two settlements."""
-    def __init__(self, land, water, cells, height, biome, relief, limits, region, weights, foot):
+    def __init__(self, land, water, cells, height, biome, relief, limits, region, weights, foot,
+                 prepare=False, trees=None):
         self.land, self.water, self.cells = land, water, cells
         self.height, self.limits, self.region = height, limits, region
         self.weights, self.foot = weights, foot
-        self.scores, self.bank, self.source = score_land(land, cells, water, height, biome, relief)
+        self.prepare, self.trees = prepare, trees or set()
+        self.scores, self.bank, self.source = score_land(
+            land, cells, water, height, biome, relief, prepare, self.trees)
         self.water_changes = any(height(p) != height(q) for p in water for q in neighbors(p) if q in water)
 
     def has_drop(self, pad):
@@ -555,6 +577,8 @@ def plan_settlements(result, survey, score_maps=None):
     s = survey
     if score_maps is not None:
         score_maps.update(s.scores)
+    if s.prepare:
+        result["site_work"] = summarize([], set(), s)
     theme = result["postwar"] = {"status": "unsuitable", "attempts": 0}
     result["coverage"]["target_percent"] = None
     if not s.water or not s.source:
@@ -585,6 +609,8 @@ def plan_settlements(result, survey, score_maps=None):
 
     main = network.roads[0]
     result["roads"], result["plots"] = network.roads, network.plots
+    if s.prepare:
+        result["site_work"] = summarize(network.plots, network.paved, s)
     for plot in network.plots:
         if plot["road_access"] is not None:
             result["destinations"].setdefault(plot["type"], plot["road_access"])
