@@ -9,7 +9,8 @@ from gdmc_routing import (DIRECTIONS, cost_field, distance, elevation_profile, n
 
 # Plot frontage and depth in blocks. Width here describes the reservation, not a house design.
 SIZES = {
-    "barn": (7, 6), "gatehouse": (6, 5), "wheat_field": (14, 10),
+    "barn": (7, 6), "gatehouse": (6, 5), "wheat_field": (12, 17),
+    "meadow": (8, 3), "pasture": (9, 8),
     "landing": (5, 3), "workshop": (6, 5), "pen": (8, 7), "watermill": (6, 5),
     "granary": (7, 6), "market": (9, 7), "stables": (7, 5), "guard_post": (4, 4),
     "keep": (8, 8), "watchtower": (3, 3), "ruins": (5, 4), "house": (5, 5),
@@ -17,9 +18,11 @@ SIZES = {
 VILLAGE, CITADEL, PASS = "village", "citadel", "pass"
 MIN_RISE = 4
 MIN_SPAN = 44
-LAYERS = ("citadel", "village", "farmland", "housing", "waterfront")
+FARM_PLOTS = {"wheat_field", "pen", "meadow", "pasture"}
+LAYERS = ("citadel", "village", "farmland", "meadow", "pasture", "housing", "waterfront")
 SCORE_FOR = {"barn": "village", "wheat_field": "farmland", "house": "housing",
-             "pen": "farmland", "landing": "waterfront", "watermill": "waterfront",
+             "pen": "pasture", "meadow": "meadow", "pasture": "pasture",
+             "landing": "waterfront", "watermill": "waterfront",
              "workshop": "waterfront", "ruins": "housing"}
 
 
@@ -82,16 +85,26 @@ def score_land(land, cells, water, height, biome, relief):
         step = max((abs(height(q)-level) for q in neighbors(p) if q in land), default=0)
         ease = max(0, 48 - min(36, 6 * relief[p]) - 9 * step - 12 * forest)
         # Scores are on a 0–100 scale. The same local relief has different uses at different Y.
+        # The lowest strip by the water is a hay meadow candidate. A survey
+        # cannot see seasonal floods, so treat this as a conservative setback.
+        low_bank = above <= 1 and d <= 12
+        dry = above >= 1 and not low_bank
+        poor_soil = any(k in biome(p) for k in ("desert", "badlands", "beach", "snow", "ice"))
         if p in cells:
             scores["citadel"][p] = min(100, ease + min(52, max(0, level-baseline) * 3))
-            if d <= 32 and above >= 1:
+            if 5 <= d <= 32 and dry:
                 scores["village"][p] = max(0, ease + 44 - 2 * abs(d-15)
                                             - 3 * abs(above-3) + 8 * ("river" in biome(wet)))
-        if above >= 1 and d >= 3 and relief[p] <= 5:
+        if dry and d >= 3 and relief[p] <= 5:
             scores["housing"][p] = max(0, ease + 52 - min(12, max(0, d-25)))
-            if wet is not None and above <= 8 and not any(
-                    k in biome(p) for k in ("desert", "badlands", "beach")):
-                scores["farmland"][p] = max(0, ease + 52 - abs(d-14) - 24 * forest)
+        if wet is not None and not poor_soil and not forest:
+            if low_bank and above >= 0 and relief[p] <= 5:
+                scores["meadow"][p] = max(0, ease + 52 - 3 * abs(d-3))
+            if dry and d >= 4 and above <= 10 and relief[p] <= 5:
+                scores["farmland"][p] = max(0, ease + 52 - abs(d-19) - 3 * abs(above-3))
+            if dry and d >= 5 and relief[p] <= 10:
+                # Prefer the edge of the arable land or a gentle slope for grazing.
+                scores["pasture"][p] = max(0, 100 - 4*abs(relief[p]-3) - 2*max(0, 24-d) - 8*step)
         if d <= 8 and -1 <= above <= 5:
             scores["waterfront"][p] = max(0, ease + 52 - 6 * (d-1) - 4 * abs(above-1))
     return scores, bank, source
@@ -120,6 +133,12 @@ def rank_pairs(scores, cells, height, weights):
             room = sum((x+i, z+j) in cells and abs(height((x+i, z+j))-height((x, z))) <= 2
                        for i in (-12, -6, 0, 6, 12) for j in (-12, -6, 0, 6, 12))
             if room >= (8 if layer == "village" else 6):
+                if layer == "village":
+                    # Include fields around the village when comparing barn sites.
+                    farm = scores["farmland"]
+                    arable = sum(farm.get((x+i, z+j), 0) >= 40
+                                 for i in range(-24, 25, 8) for j in range(-24, 25, 8))
+                    score += arable // 2
                 ranking[x, z] = score + 2 * room
         options[layer] = ranking
     low, high = options["village"], options["citadel"]
@@ -156,6 +175,41 @@ def frontage(center, direction, width, size):
     bottom = top + (face if dx else depth)
     polygon = [(left, top), (right, top), (right, bottom), (left, bottom)]
     return (x, z), polygon, area(left, top, right-left, bottom-top)
+
+
+def subdivide(polygon, axis, cuts):
+    """Split an axis-aligned reservation at absolute X or Z boundaries."""
+    low, _, high, _ = polygon
+    boundaries = [low[axis], *cuts, high[axis]]
+    parts = []
+    for u, v in zip(boundaries, boundaries[1:]):
+        x, z = low
+        right, bottom = high
+        if axis == 0:
+            x, right = u, v
+        else:
+            z, bottom = u, v
+        parts.append([(x, z), (right, z), (right, bottom), (x, bottom)])
+    return parts
+
+
+def split_front(polygon, direction, length):
+    """Return a road-facing band and the land behind it, in that order."""
+    axis = 0 if direction[0] else 1
+    forward = direction[axis] == 1
+    cut = polygon[0][axis]+length if forward else polygon[2][axis]-length
+    parts = subdivide(polygon, axis, [cut])
+    return parts if forward else parts[::-1]
+
+
+def open_field(polygon, direction):
+    """Every long strip meets the same turning space at the end of the field."""
+    headland, crops = split_front(polygon, direction, 2)
+    axis = 1 if direction[0] else 0
+    start, stop = crops[0][axis], crops[2][axis]
+    count = max(2, (stop-start+1)//3)
+    cuts = [start + (stop-start)*i//count for i in range(1, count)]
+    return headland, subdivide(crops, axis, cuts)
 
 
 def sightline(origin, target, height, land):
@@ -202,6 +256,10 @@ class Network:
             self.centers[zone].update(path)
 
     def site(self, role, zone, p, direction, width, size=None):
+        if role == "house" and zone == VILLAGE and size is None:
+            # Keep the frontage fixed, shortening the rear garden where land is scarce.
+            return (self.site(role, zone, p, direction, width, (5, 10))
+                    or self.site(role, zone, p, direction, width, (5, 8)))
         door, poly, pad = frontage(p, direction, width, size or SIZES[role])
         s = self.s
         if (not pad <= (s.land if zone == PASS else self.local[zone])
@@ -213,33 +271,50 @@ class Network:
             edge = p[0] + dx * (width//2), p[1] + dz * (width//2)
             if abs(s.height(edge) - s.height(door)) > 1:
                 return None
+        layer = SCORE_FOR.get(role, "citadel")
+        if zone == VILLAGE and role in ("barn", "house") and not pad <= s.scores["housing"].keys():
+            return None
+        if role in FARM_PLOTS:
+            quality = [s.scores[layer].get(q, 0) for q in pad]
+            if min(quality) < 30:
+                return None
         limits = s.limits(pad)
         if not limits:
             return None
         bank = min(s.bank.get(q, 999) for q in pad)
         if role in ("landing", "watermill") and bank != 1:
             return None
+        if role == "landing" and not any(0 <= s.height(q) - s.height(w) <= 3
+                                         for q in pad for w in neighbors(q) if w in s.water):
+            return None
         if role == "workshop" and bank > 5:
             return None
         if role == "watermill" and not s.has_drop(pad):
             return None
-        if role == "wheat_field" and (limits["site_relief_blocks"] > 1 or
-                                      any(s.scores["farmland"].get(q, 0) < 30 for q in pad)):
+        if role == "wheat_field" and limits["site_relief_blocks"] > 1:
             return None
-        if zone == VILLAGE and role not in ("landing", "watermill"):
+        if zone == VILLAGE and role not in ("landing", "watermill", "meadow"):
             if any(q not in s.source or s.height(q) <= s.height(s.source[q]) for q in pad):
                 return None
         if zone == CITADEL and min(map(s.height, pad)) < s.height(self.gate)-3:
             return None
         if zone == VILLAGE:
             limits.update(max_floors=1, max_height_blocks=5)
-        if role in ("wheat_field", "pen", "ruins"):
+        if role in FARM_PLOTS or role == "ruins":
             limits.update(max_floors=0, max_height_blocks=0)
-        layer = SCORE_FOR.get(role, "citadel")
         score = s.scores[layer].get(p if role in ("barn", "gatehouse") else door, 0)
+        if role in FARM_PLOTS:
+            score = round(sum(quality) / len(quality))
         plot = dict(type=role, zone=zone, polygon=poly, entrance=door,
                     entrance_height=s.height(door), road_access=p if role != "ruins" else None,
                     region=s.region(door), building_limits=limits, suitability_layer=layer, suitability=score)
+        if zone == VILLAGE and all(q in s.source for q in pad):
+            heights = [s.height(q) - s.height(s.source[q]) for q in pad]
+            plot["height_above_water"] = [min(heights), max(heights)]
+        if role == "wheat_field":
+            plot["headland"], plot["strips"] = open_field(poly, direction)
+        if role == "house" and zone == VILLAGE:
+            plot["house_site"], plot["croft"] = split_front(poly, direction, 5)
         return plot, pad
 
     def reserve(self, candidate):
@@ -271,7 +346,18 @@ class Network:
         else:
             allowed = self.local[zone] - self.reserved
             weights = s.foot
-        costs, parents, _ = cost_field(sorted(self.centers[zone]), allowed, weights)
+        sources = self.centers[zone]
+        if role in ("pen", "pasture"):
+            # Keep the full width of both livestock routes off the guarded road.
+            margin = 1 + width//2
+            for q in self.grain_road:
+                allowed.difference_update(square(q, margin))
+        if role == "pasture":
+            # A droveway starts at the pen. It cannot pass through the crops or use the pass.
+            pen = next(plot for plot in self.plots if plot["type"] == "pen")
+            anchor = pen["road_access"]
+            sources = {anchor}
+        costs, parents, _ = cost_field(sorted(sources), allowed, weights)
         scores = s.scores[SCORE_FOR.get(role, "citadel")]
         def key(p):
             d = distance(p, anchor)
@@ -281,6 +367,10 @@ class Network:
             return 3*abs(d-target_distance) + costs[p] - quality, p
 
         for p in sorted(costs, key=key):
+            if role == "meadow" and s.bank.get(p, 999) > 14:
+                continue
+            if role == "pasture" and distance(p, anchor) < 5:
+                continue
             if zone == CITADEL and s.height(p) < s.height(anchor)-4:
                 continue
             if role == "house" and (distance(p, anchor) < 18 or costs[p] < 9):
@@ -290,14 +380,24 @@ class Network:
             if (role in ("wheat_field", "market", "granary", "keep")
                     and distance(p, anchor) < (4 if size else 6)):
                 continue
+            # At this road access compare all feasible orientations of a farm parcel.
+            best, path = None, None
             for direction in DIRECTIONS:
                 candidate = self.site(role, zone, p, direction, width, size)
                 if candidate is None:
                     continue
-                path = trace(parents, p)
+                if path is None:
+                    path = trace(parents, p)
                 if any(not square(q, width//2).isdisjoint(candidate[1]) for q in path):
                     continue
-                self.reserve(candidate)
+                if best is None or candidate[0]["suitability"] > best[0]["suitability"]:
+                    best = candidate
+                if role not in FARM_PLOTS:
+                    break
+            if best:
+                if role == "pasture":
+                    best[0]["pen_id"] = pen["id"]
+                self.reserve(best)
                 self.add_road(path, width, role, zone)
                 return True
         return False
@@ -373,7 +473,7 @@ class Network:
             if p not in full or (plot["zone"] == VILLAGE and p not in left
                                  or plot["zone"] == CITADEL and p not in right):
                 return False
-            if plot["type"] in ("wheat_field", "barn", "granary", "gatehouse", "landing") and p not in reachable:
+            if plot["type"] in ("wheat_field", "barn", "granary", "gatehouse", "landing", "meadow", "pen") and p not in reachable:
                 return False
         return True
 
@@ -382,17 +482,24 @@ class Network:
         if not (self.anchor("barn", VILLAGE, self.start, self.gate)
                 and self.anchor("gatehouse", CITADEL, self.gate, self.start)):
             return False
+        # Secure the arable land and its approach before sending the grain road uphill.
+        field = (self.connect("wheat_field", VILLAGE, 19)
+                 or self.connect("wheat_field", VILLAGE, 18, size=(10, 14))
+                 or self.connect("wheat_field", VILLAGE, 15, size=(8, 10)))
+        if not field:
+            return False
         path, cost = route(self.start, self.gate, s.cells-self.clearance, s.height, weights=s.weights)
         if not path:
             return False
+        self.grain_road = path
         self.add_road(path, 3, "grain_road", PASS)
+        # Keep the supply route first in the public road list.
+        self.roads.insert(0, self.roads.pop())
         self.road_cost = cost
         self.cut = self.lookout(path)
         if not self.cut:
             return False
-        field = (self.connect("wheat_field", VILLAGE, 23)
-                 or self.connect("wheat_field", VILLAGE, 18, size=(10, 8)))
-        if not field or not self.connect("landing", VILLAGE, 22):
+        if not self.connect("landing", VILLAGE, 22):
             return False
         for role, steps, width, small in (("granary", 12, 3, (5, 4)), ("market", 20, 3, (6, 5)),
                                           ("keep", 24, 1, (5, 5))):
@@ -404,7 +511,10 @@ class Network:
         if s.water_changes:
             self.connect("watermill", VILLAGE, 17)
         self.connect("workshop", VILLAGE, 15)
-        self.connect("pen", VILLAGE, 24)
+        if any(q in s.scores["meadow"] for q in self.local[VILLAGE]):
+            self.connect("meadow", VILLAGE, 20)
+        if self.connect("pen", VILLAGE, 14):
+            self.connect("pasture", VILLAGE, 15, 1)
         # Reserve an abandoned cluster near the former village perimeter. It gets no traffic.
         for p in path[len(path)//6:len(path)//2]:
             for d in DIRECTIONS:

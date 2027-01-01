@@ -10,7 +10,7 @@ Run this from the extracted repository folder. The built-in example uses only Py
 python3 gdmc_stage2.py --demo valley --postwar --output layout.json --site-map sites.html
 ```
 
-Open `sites.html` locally in a browser. On Linux run `xdg-open sites.html`. On macOS run `open sites.html`. Choose **Village**, **Pass** or **Citadel** to zoom in. Select a plot to see its purpose, entrance, dimensions and access. The layer buttons show terrain suitability on a 0–100 scale. Use **Road plan** to return to the actual reservations.
+Open `sites.html` locally in a browser. On Linux run `xdg-open sites.html`. On macOS run `open sites.html`. Choose **Village**, **Pass** or **Citadel** to zoom in. Select a plot to see its purpose, entrance, dimensions and access. Choose **Wheat fields**, **Hay meadows** or **Pasture** to compare how the same ground scores for different uses on a 0–100 scale. Use **Road plan** to return to the actual reservations.
 
 To try a generated island with an inland lake, or repeat a captured survey, run either command.
 
@@ -19,15 +19,27 @@ python3 gdmc_stage2.py --random-map --seed 42 --postwar --output island.json --s
 python3 gdmc_stage2.py lab_terrain.json --postwar --output replay.json --site-map replay.html
 ```
 
+### Why fields and houses go where they do
+
+The fictional postwar valley borrows from several medieval English settlements. The examples describe regional patterns. The block sizes, scores, height thresholds and single guarded road are choices for this project.
+
+| Use | Historical example | Stage 2 placement and access |
+| --- | --- | --- |
+| Homes and gardens | At [Melkinthorpe](https://historicengland.org.uk/listing/the-list/list-entry/1016758), houses faced a street or green. Gardens lay behind the houses, with open fields beyond the back lanes. | Put village homes on dry ground facing a lane. Reserve 5 × 5 blocks at the front, with a 5 × 5 or 5 × 3 rear garden called a croft. |
+| Wheat | At [East Matfen](https://historicengland.org.uk/listing/the-list/list-entry/1016351), open fields were divided into strips. Plough teams turned at the ends on headlands. | Reserve an open field near the barn before routing uphill. Three or four strips share a two-block turning space at the cart entrance. Keep roads out of the entire field. |
+| Hay | [Buckinghamshire's river meadows](https://heritageportal.buckinghamshire.gov.uk/theme/tbc602) provided winter feed. | Look for low, open ground within 12 steps of inland water, level with the water or one block higher. Exclude that low bank from wheat, village homes and the barn. Give hay carts access if a meadow fits. |
+| Animals | In the [Dorset chalk valleys](https://historicengland.org.uk/research/results/reports/8157/DorsetDownsandCranborneChaseChalkandLimestoneMixed#page=7), livestock used pastures near the village and higher grazing land reached by tracks. | Look for a pen near the village and grazing land farther from the bank. A one-block livestock path called a droveway starts at the pen and keeps clear of crops and the grain road. |
+| Grain storage | [Bradford-on-Avon](https://www.english-heritage.org.uk/visit/places/bradford-on-avon-tithe-barn/history/) had a large fourteenth-century barn serving a manor farm. | The village barn is the collection point. Carts reach the highland granary through the guarded pass. The citadel has no farms. |
+
 ### Planning rules
 
-1. Keep the terrain regions. Score sites for the village, citadel, fields, housing and waterfront using elevation, local relief, vegetation and distance to inland water. The village needs dry land above a river or lake. The citadel gate needs at least four blocks of height advantage and 44 blocks of horizontal separation.
-2. Compare connected pairs by terrain cost, usable space, height and separation. Try up to 16 pairs, reserving a barn and a gatehouse at their road access points. A* chooses the three-block-wide supply road around those reservations.
-3. Choose a checkpoint on a straight stretch. Reserve a watchtower on the same level or higher with a terrain sightline, a short path and space for abandoned houses near the village. Ruins receive no new road.
-4. Link the field and landing to the barn, and the market and granary to the gate. The keep has a footpath. Add supporting sites where space permits. A watermill needs a change in the nearby water surface. Fit houses along lanes, extending a lane when housing space is scarce.
-5. Validate the cart route from field to granary. Remove the full width of the checkpoint in a copy of the paved grid, including footpaths. Reject any bypass or loss of local access. The check concerns generated roads and paths. Players can still travel across open ground.
+1. Survey the regions. Score village, citadel, wheat, meadow, pasture, housing and waterfront sites using elevation, local relief, vegetation and distance to inland water. The gate needs at least four blocks of height advantage and 44 blocks of horizontal separation from the village.
+2. Rank site pairs by access cost, nearby arable land, usable space, height and separation. Try up to 16 pairs. Reserve the barn and gatehouse, then a field and its cart lane. Try fields of 12 × 17, 10 × 14 and 8 × 10 blocks with at most one block of height variation. At a promising entrance, compare the average suitability of each feasible orientation.
+3. Use A* to route a three-block-wide supply road around the reserved areas. Choose a checkpoint on a straight stretch, with a short path to a watchtower site overlooking it. Leave nearby ruins without a road.
+4. Connect a landing with a bank no more than three blocks above water. Connect the granary and market to the gate, then the keep by footpath. Fit optional sites, including the meadow, pen and pasture. A watermill needs an observed local water-level change. Place homes along lanes, extending a lane when space is scarce.
+5. Validate the cart route from field to granary. Remove the full width of the checkpoint in a copy of the paved grid, including footpaths. Reject any bypass or loss of local access. This checks generated roads and paths. Players can still cross open ground.
 
-Terrain scores are heuristics. Exact placement also checks clear footprints, height variation, plot conflicts and access. Crop suitability uses biome and terrain as proxies for soil quality. A heightmap alone cannot establish river flow, tree clearance or flood risk.
+Terrain scores are estimates. The planner uses the nearest inland water surface as a local height reference. The survey cannot establish seasonal flood risk, soil fertility, river flow or real crop yields. A plot is a land reservation. Stage 2 does not plant crops, place animals or build houses.
 
 ### Test on a Minecraft Java lab PC
 
@@ -48,7 +60,9 @@ The lab runner samples the ground and two blocks of headroom. It excludes unsafe
 ### Output for the building stage
 
 - A successful plan has `postwar.status = "planned"`. The `village` and `citadel` values in `postwar` are local road endpoints. `checkpoint` contains the three pavement cells used for the closure test. `omitted` lists optional types that did not fit.
-- Each plot carries a `type`, `zone`, footprint polygon, entrance, ground Y, floor limits, suitability layer and score. `road_access` is a centerline point outside the plot, or null for ruins. The main site scores use the barn and gate access points. Other scores use the plot entrance.
+- Each plot carries a `type`, `zone`, footprint polygon, entrance, ground Y, floor limits, suitability layer and score. `road_access` is a centerline point outside the plot, or null for ruins. The main site scores use the barn and gate access points. Farm plots use the mean suitability across the whole footprint. Other scores use the plot entrance.
+- Village plots include a `height_above_water` range in blocks where inland water is known. Village houses carry `house_site` and `croft`. The wheat field carries `headland` and `strips`. These polygons partition the original plot, with the upper X and Z bounds excluded. Reserve each parent plot only once.
+- A pasture refers to its pen through `pen_id`. The road with `purpose = "pasture"` connects their access points. The meadow, pen, pasture, field and ruins reserve no building floors.
 - Road records include `purpose`, `zone`, `width`, `centerline` and `elevation`. The first is the grain road. `region_connections` and `regional_metrics` describe that one inter-settlement link. Coverage is measured without a target.
 - A survey can return `postwar.status = "unsuitable"` with a reason and empty roads and plots. Try another area when the search finds no fit. The lab will not offer to pave.
 - The optional `blocked_mask[z][x]` uses true for unusable cells. For saved captures add `origin_xz` to local coordinates to recover world X and Z. The planner expects ground Y, with water level recorded at the surface.

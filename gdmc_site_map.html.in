@@ -13,14 +13,19 @@ button[aria-pressed=true]{background:#194f47;color:white;border-color:#194f47}
 button:hover,select:hover{border-color:#193f37}select{width:100%;height:42px;font:14px/1.35 Arial,sans-serif;padding:0 8px;margin:6px 0 14px}
 section{display:grid;grid-template-columns:minmax(0,1fr) 265px;gap:24px}aside{border-left:1px solid #c1cbbd;padding-left:21px}
 #world{display:block;width:100%;background:#afcaca;cursor:crosshair;max-height:70vh}
-#world image{image-rendering:pixelated}#world .parcel{cursor:pointer}#world .parcel:hover{stroke:#fff;stroke-width:1}
+#world image{image-rendering:pixelated}#world .parcel{cursor:pointer}#world .parcel:hover{stroke:#fff;stroke-width:.56}
 #read{font:13px ui-monospace,monospace;color:#374f4b;padding:10px 0;min-height:36px}
-.legend{font-size:13px;gap:6px 16px;margin-top:7px}.legend span:before{content:"";width:12px;height:12px;margin-right:6px;display:inline-block;background:var(--c);border-radius:2px;vertical-align:-1px}
+.legend{font-size:13px;gap:6px 16px;margin-top:7px}.legend span:before{content:"";width:12px;height:12px;margin-right:6px;display:inline-block;background:var(--c);border:1px solid #17393440;border-radius:2px;vertical-align:-2px}
+#uses{border-top:1px solid #c1cbbd;margin-top:9px;padding-top:8px}
 #heat{font-size:13px}#heat i{display:inline-block;width:120px;height:10px;background:linear-gradient(90deg,#e6dfc9,#f7bc59,#147461);margin:0 8px}
-#role{margin-top:12px;color:#aa401e}#desc,#status{line-height:1.48;margin:7px 0 13px}#why{font-size:14px}
+#role{color:#aa401e}#desc,#status{line-height:1.48;margin:7px 0 13px}#why{font-size:14px}
+#siteData{margin:12px 0 0;font-size:13px}#siteData div{display:flex;justify-content:space-between;gap:8px;padding:5px 0;border-top:1px solid #d5ddce}
+#siteData dd{margin:0;text-align:right;font-weight:650;font-variant-numeric:tabular-nums}
+#proxy{font-size:12px;color:#52675f;margin-top:6px}
+button:focus-visible,select:focus-visible{outline:2px solid #ae4017;outline-offset:2px}
 #grade{width:100%;margin:10px 0 2px}#focus{display:flex;gap:6px;margin-bottom:8px}#focus button{font-size:12px;padding:5px 9px}
 hr{border:0;border-top:1px solid #c1cbbd;margin:17px 0}#info{font-size:13px;color:#52675f;padding-top:12px}
-[hidden]{display:none!important}@media(max-width:760px){main{padding:15px}section{grid-template-columns:1fr;gap:15px}aside{padding:0;border:0}#grade{max-width:340px}button{padding:6px 9px;font-size:13px}#meta{font-size:13px}#focus button{font-size:13px}}
+[hidden]{display:none!important}@media(max-width:760px){main{padding:15px}section{grid-template-columns:1fr;gap:15px}aside{padding:0;border:0}#grade{max-width:340px}button{padding:7px 9px;font-size:13px}#meta{font-size:13px}#focus button{font-size:13px}#focus{flex-wrap:wrap}.legend{gap:6px 11px;font-size:12px}#info{padding-top:7px}select{font-size:16px}}
 </style></head><body>
 <main>
 <header><div><small>GDMC &nbsp; / &nbsp; Stage 2 &nbsp; / &nbsp; After the war</small><h1>The grain road</h1></div><p id="meta"></p></header>
@@ -30,13 +35,17 @@ hr{border:0;border-top:1px solid #c1cbbd;margin:17px 0}#info{font-size:13px;colo
 <div id="focus" aria-label="View"><button data-zone="">Full map</button><button data-zone="village">Village</button><button data-zone="pass">Pass</button><button data-zone="citadel">Citadel</button></div>
 <svg id="world" role="img" aria-label="Terrain and settlement plan. Choose a plot using the site list or tap the map."></svg>
 <div id="read">Select a site or point at the map to read terrain height.</div>
-<div class="legend" id="key"><span style="--c:#bf4019">Grain road</span><span style="--c:#21534c">Cart lane</span><span style="--c:#fff8ea">Path</span><span style="--c:#f7d379">Village</span><span style="--c:#b36c51">Citadel</span><span style="--c:#665578">Pass</span></div>
-<div id="heat" hidden>Low <i></i> High &nbsp; · &nbsp; Blue is water. Gray marks excluded blocks.</div>
+<div id="key">
+<div class="legend"><span style="--c:#bf4019">Grain road</span><span style="--c:#21534c">Cart lane</span><span id="droveway" style="--c:#833955" hidden>Droveway</span><span style="--c:#fff8ea">Path</span><span style="--c:#f4d6a5">Village</span><span style="--c:#b36c51">Citadel</span><span style="--c:#665578">Pass</span></div>
+<div class="legend" id="uses"></div>
+</div>
+<div id="heat" hidden>Low <i></i> High &nbsp; · &nbsp; Blue is water. Gray marks excluded blocks. White outlines mark selected sites for this use.</div>
 <p id="info"></p>
 </div>
 <aside>
 <div id="sites"><label for="selection">Reserved site</label><select id="selection"></select>
-<small id="role"></small><h2 id="name"></h2><p id="desc"></p><p id="why"></p><hr></div>
+<small id="role"></small><h2 id="name" aria-live="polite"></h2><p id="desc"></p><p id="why"></p>
+<dl id="siteData"></dl><p id="proxy" hidden>Height relative to nearby water is a terrain estimate. Seasonal flood levels and soil quality are unknown.</p><hr></div>
 <small>Supply route</small><h2 id="metrics"></h2>
 <svg id="grade" viewBox="0 0 250 76" aria-label="Elevation from barn yard to gate"></svg>
 <p id="status"></p><p id="omitted"></p>
@@ -48,24 +57,32 @@ hr{border:0;border-top:1px solid #c1cbbd;margin:17px 0}#info{font-size:13px;colo
 const data=__POSTWAR_PLAN__;
 const {width:W,depth:H,plan,plots,roads}=data;
 const ui=id=>document.getElementById(id),world=ui('world'), ok=plan.status==='planned';
-const layers={layout:'Road plan',citadel:'Citadel sites',village:'Village sites',farmland:'Farmland',housing:'Housing',waterfront:'Waterfront'};
+const layers={layout:'Road plan',citadel:'Citadel sites',village:'Village sites',farmland:'Wheat fields',meadow:'Hay meadows',pasture:'Pasture',housing:'Housing',waterfront:'Waterfront'};
 const zones={village:'Riverside village',citadel:'Highland citadel',pass:'Guarded pass'};
+const colors={village:'#f4d6a5',pass:'#665578',citadel:'#b36c51',wheat_field:'#efb442',headland:'#c98034',meadow:'#7ecabd',pasture:'#498062',croft:'#b8d179'};
 const hint={
- layout:'Plot colors identify the two settlements and the pass. The white dot marks the selected entrance. Each square on the ground represents one block.',
+ layout:'Choose Village for a closer look at the field strips and house plots. The white dot marks the selected entrance.',
  village:'A dry, level site near an inland bank gives the barn a way to serve fields and the landing.',
  citadel:'Higher ground scores well when it is locally level. The gate also needs an accessible uphill road.',
- farmland:'Flat land above the waterline is preferred. Slope, tree cover and poor soils reduce its score.',
- housing:'Dry terraces with gentle slopes rank above wet banks. Houses need frontage on a finished lane.',
+ farmland:'Open, gently sloping ground above the wet bank is preferred. The score estimates suitability from the terrain and biome.',
+ meadow:'Low ground near water can provide hay. This layer helps separate the riverside hay ground from land for grain.',
+ pasture:'Look for grazing ground where livestock can reach the pens without cutting through wheat.',
+ housing:'Dry terraces with gentle slopes rank above wet banks. Houses need frontage on a lane.',
  waterfront:'Work sites favor accessible ground close to the water. A watermill also needs a local change in water level.'};
 const roleText={
  barn:'Collect the harvest here before carts leave for the citadel.',gatehouse:'Control the only vehicle route into the citadel.',
  granary:'Unload grain inside the gate, clear of the military core.',market:'Trade beside the cart lane.',
- wheat_field:'Keep the field intact. Carts stop at its edge.',watchtower:'Overlook the road from a short side path.',
+ wheat_field:'Carts stop at the field edge. Plough teams can turn on the headland at the end of the strips.',
+ meadow:'Reserve the low bank for hay to feed livestock through winter.',
+ pasture:'Leave open ground for grazing. The droveway leads livestock back to the pen.',
+ watchtower:'Overlook the road from a short side path.',
  ruins:'Leave these abandoned plots without a new connection.',landing:'Move goods between the bank and the village.',
  keep:'Reach the inner stronghold on foot.',guard_post:'Keep guards within a short walk of the gate.',
  workshop:'Reach the working bank from dry land.',watermill:'Use the drop in the nearby watercourse.',
  stables:'Reach the service yard by cart.',house:'Face a local street.',pen:'Keep livestock off the grain field.'};
 const label=s=>s.replaceAll('_',' ').replace(/^./,c=>c.toUpperCase());
+const siteName=type=>({meadow:'Hay meadow',pasture:'Grazing pasture'}[type]||label(type));
+const sizeOf=polygon=>(polygon[2][0]-polygon[0][0])+' × '+(polygon[2][1]-polygon[0][1]);
 const el=(tag,attrs,parent=world,txt='')=>{
  const n=document.createElementNS('http://www.w3.org/2000/svg',tag);
  for(const [k,v] of Object.entries(attrs))n.setAttribute(k,v);
@@ -77,7 +94,17 @@ let layer='layout',focus='';
 ui('meta').textContent=W+' × '+H+' blocks   /   '+plots.length+' plots   /   '+roads.length+' roads and paths';
 const coast=el('image',{width:W,height:H,href:data.base,preserveAspectRatio:'none'});
 const built=el('g',{}), marker=el('g',{'pointer-events':'none'},built);
+const outlines=el('g',{});
 const labels=el('g',{'pointer-events':'none'});
+for(const [key,title] of Object.entries({wheat_field:'Wheat strips',headland:'Headland',meadow:'Hay meadow',pasture:'Grazing pasture',croft:'Croft'})){
+ if(!plots.some(p=>p.type===key||p[key]))continue;
+ const item=document.createElement('span');
+ item.textContent=title;
+ item.style.setProperty('--c',key==='wheat_field'?'repeating-linear-gradient(90deg,#efb442 0 3px,#ffdb86 3px 6px)':colors[key]);
+ ui('uses').appendChild(item);
+}
+ui('uses').hidden=!ui('uses').childElementCount;
+ui('droveway').hidden=!roads.some(r=>r.purpose==='pasture');
 
 function thermal(k){
  if(cached[k])return cached[k];
@@ -93,19 +120,34 @@ function thermal(k){
 }
 function switchLayer(k){
  layer=k;coast.setAttribute('href',thermal(k));built.style.display=k==='layout'?'':'none';
- ui('key').hidden=k!=='layout';ui('heat').hidden=k==='layout';ui('info').textContent=hint[k];
+ outlines.replaceChildren();
+ plots.forEach((p,i)=>{
+  if(p.suitability_layer!==k)return;
+  const polygon=p.polygon.map(q=>q.join(',')).join(' ');
+  el('polygon',{points:polygon,stroke:'#173934','stroke-width':1.2,fill:'none'},outlines);
+  const mark=el('polygon',{points:polygon,stroke:'#ffffff','stroke-width':.65,fill:'transparent',class:'parcel'},outlines);
+  el('title',{},mark,siteName(p.type)+' · '+p.suitability+'/100');
+  mark.onclick=()=>select(i);
+ });
+ ui('key').hidden=k!=='layout'||!ok;ui('heat').hidden=k==='layout';
+ ui('info').textContent=k==='layout'&&!ok?'Use the suitability layers to inspect the terrain.':hint[k];
+ ui('read').textContent=k==='layout'?'Tap a site or point at the map to read terrain height.':'Point at the map to read the local score out of 100.';
  for(const b of ui('layers').children)b.setAttribute('aria-pressed',b.dataset.key===k);
+ const match=plots.findIndex(p=>p.suitability_layer===k&&(!focus||p.zone===focus));
+ if(match>=0)select(match);
 }
 function zoom(zone){
  focus=zone;
  labels.style.display=zone?'none':'';
  for(const id of document.querySelectorAll('.plotId')) {
   const i=Number(id.dataset.plot),p=plots[i];
-  const word={gatehouse:'Gate',wheat_field:'Wheat',guard_post:'Guard',watchtower:'Tower'}[p.type]||label(p.type);
-  const w=p.polygon[1][0]-p.polygon[0][0];
-  id.textContent=zone?word:p.id;
-  id.setAttribute('font-size',zone?Math.min(1.64,w/(word.length*.7)):2.18);
-  id.setAttribute('dy',zone?-.35:0);
+  const croft=id.dataset.part==='croft';
+  const word=croft?'Croft':({gatehouse:'Gate',wheat_field:'Wheat',meadow:'Hay',pasture:'Pasture',guard_post:'Guard',watchtower:'Tower'}[p.type]||label(p.type));
+  const [[x,z],,[end,bottom]]=croft?p.croft:(p.house_site||p.polygon);
+  const wordSize=Math.min(1.8,(end-x)/(word.length*.72),(bottom-z)*.64);
+  const font=zone?wordSize:Math.min(2.2,(end-x)/1.5,(bottom-z)*.74);
+  id.textContent=zone?word:(croft?'':p.id);
+  id.setAttribute('font-size',font);id.setAttribute('dy',font*.35);
  }
  let a=0,b=0,w=W,h=H;
  if(zone){
@@ -127,36 +169,74 @@ function select(i){
   const dx=Math.sign(p.road_access[0]-p.entrance[0]), dz=Math.sign(p.road_access[1]-p.entrance[1]);
   el('circle',{cx:p.entrance[0]+.5+dx*.5,cy:p.entrance[1]+.5+dz*.5,r:.67,fill:'white',stroke:'#1e4035','stroke-width':.24},marker);
  }
- ui('role').textContent=zones[p.zone];ui('name').textContent=label(p.type);
- ui('desc').textContent=(right-x)+' × '+(bottom-z)+' blocks · Y '+p.entrance_height+' · '+p.building_limits.terrain+
-  (p.road_access?' · Road access ('+p.road_access.join(', ')+')':' · No road');
- ui('why').textContent=(roleText[p.type]||'')+' '+label(p.suitability_layer)+' score '+p.suitability+'/100.';
+ ui('role').textContent=zones[p.zone]+' · '+p.id;ui('name').textContent=siteName(p.type);
+ ui('desc').textContent=sizeOf(p.polygon)+' blocks · Y '+p.entrance_height+' · '+p.building_limits.terrain;
+ ui('why').textContent=p.croft?'The house faces the lane. The croft behind it leaves space for a garden or yard.':roleText[p.type]||'';
+ const details=ui('siteData');
+ details.replaceChildren();
+ function row(title,value){
+  const pair=document.createElement('div'),term=document.createElement('dt'),detail=document.createElement('dd');
+  term.textContent=title;detail.textContent=value;pair.append(term,detail);details.append(pair);
+ }
+ if(p.strips?.length)row('Wheat strips',p.strips.length);
+ if(p.headland)row('Headland',sizeOf(p.headland));
+ if(p.house_site)row('House site',sizeOf(p.house_site));
+ if(p.croft)row('Croft',sizeOf(p.croft));
+ row('Road access',p.road_access?'('+p.road_access.join(', ')+')':'None');
+ const farm=['wheat_field','pasture','pen','meadow'].includes(p.type);
+ row(farm?'Average plot score':label(p.suitability_layer)+' score',p.suitability+'/100');
+ const margin=p.height_above_water;
+ if(p.pen_id)row('Path from pen', 'Site '+p.pen_id);
+ ui('proxy').hidden=!margin;
+ if(margin){
+  const [low,high]=margin;
+  row('Relative to water',low===high?low+(Math.abs(low)===1?' block':' blocks'):low+' to '+high+' blocks');
+ }
 }
 for(const [k,v] of Object.entries(layers)){
+ if(k!=='layout'&&!(k in codes))continue;
  const button=document.createElement('button');button.textContent=v;button.dataset.key=k;
  button.onclick=()=>switchLayer(k);ui('layers').appendChild(button);
 }
 for(const b of ui('focus').children)b.onclick=()=>{
  const z=b.dataset.zone;zoom(z);
- if(z)select(plots.findIndex(p=>p.zone===z));
+ if(z){
+  const match=plots.findIndex(p=>p.zone===z&&p.suitability_layer===layer);
+  select(match>=0?match:plots.findIndex(p=>p.zone===z));
+ }
 };
 chosen.onchange=()=>{const i=Number(chosen.value);if(focus)zoom(plots[i].zone);switchLayer('layout');select(i)};
 for(const r of [...roads].reverse()){
- const c=r.purpose==='grain_road'?'#bf4019':r.width>1?'#21534c':'#fff8ea';
+ const drove=r.purpose==='pasture';
+ const c=drove?'#833955':r.purpose==='grain_road'?'#bf4019':r.width>1?'#21534c':'#fff8ea';
  const pts=r.centerline.map(([x,z])=>[x+.5,z+.5].join(',')).join(' ');
- for(const [stroke,size] of [[r.width===1?'#1d5248':'#fbf5d8',r.width+.55],[c,r.width]]){
+ for(const [stroke,size] of [[r.width===1&&!drove?'#1d5248':'#fbf5d8',r.width+.55],[c,r.width]]){
   el('polyline',{points:pts,stroke,'stroke-width':size,fill:'none','stroke-linejoin':'round','stroke-linecap':'square'},built);
  }
 }
+function subdivide(points,fill,part){
+ el('polygon',{points:points.map(q=>q.join(',')).join(' '),fill,stroke:'#5d552f','stroke-width':.12,
+    class:part,'pointer-events':'none'},built);
+}
+function caption(i,polygon,fill,part){
+ const [[x,z],,[end,bottom]]=polygon;
+ el('text',{class:'plotId','data-plot':i,'data-part':part,x:(x+end)/2,y:(z+bottom)/2,
+   'font-weight':800,'text-anchor':'middle','pointer-events':'none',fill},built);
+}
 plots.forEach((p,i)=>{
  const [[x,z],,[end,bottom]]=p.polygon;
- const color={village:'#f7d379',pass:'#665578',citadel:'#b36c51'}[p.zone];
+ const color=colors[p.type]||colors[p.zone];
  const rect=el('rect',{x,y:z,width:end-x,height:bottom-z,fill:color,stroke:'#554e39','stroke-width':.32,class:'parcel'},built);
- el('title',{},rect,p.id+' · '+label(p.type));
+ el('title',{},rect,p.id+' · '+siteName(p.type));
  rect.onclick=()=>select(i);
- el('text',{class:'plotId','data-plot':i,x:(x+end)/2,y:(z+bottom)/2+.76,'font-size':2.18,'font-weight':800,'text-anchor':'middle',
-   'pointer-events':'none',fill:p.zone==='village'?'#18352c':'white'},built,p.id);
- chosen.add(new Option(p.id+' · '+label(p.type)+' / '+p.zone,i));
+ if(p.strips)p.strips.forEach((strip,j)=>subdivide(strip,j%2?'#ffdb86':colors.wheat_field,'strip'));
+ if(p.headland)subdivide(p.headland,colors.headland,'headland');
+ if(p.croft){
+  subdivide(p.croft,colors.croft,'croft');
+  caption(i,p.croft,'#173934','croft');
+ }
+ caption(i,p.house_site||p.polygon,p.zone==='village'&&p.type!=='pasture'?'#18352c':'white','site');
+ chosen.add(new Option(p.id+' · '+siteName(p.type)+' / '+p.zone,i));
 });
 if(ok){
  for(const [x,z] of plan.checkpoint)el('rect',{x,y:z,width:1,height:1,fill:'#ffe9a0'},built);

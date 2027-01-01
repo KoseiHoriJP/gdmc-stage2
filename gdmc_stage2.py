@@ -977,14 +977,26 @@ def street_pixels(terrain, layout):
             colors.append(tuple(channel + shade for channel in base))
         pixels.append(colors)
 
-    for plot in layout["plots"]:
-        (left, top), _, (right, bottom), _ = plot["polygon"]
-        cap = plot.get("building_limits", {}).get("max_floors")
-        fill = LOT_COLORS.get(cap, (172, 190, 145))
+    def paint(polygon, fill, outline=True):
+        (left, top), _, (right, bottom), _ = polygon
         for z in range(top, bottom):
             for x in range(left, right):
                 border = x in (left, right - 1) or z in (top, bottom - 1)
-                pixels[z][x] = tuple((2 * a + b) // 3 for a, b in zip(fill, pixels[z][x])) if border else fill
+                pixels[z][x] = tuple((2 * a + b) // 3 for a, b in zip(fill, pixels[z][x])) if outline and border else fill
+
+    farm_colors = {"meadow": (126, 202, 189), "pasture": (73, 128, 98), "pen": (196, 158, 114)}
+    for plot in layout["plots"]:
+        cap = plot.get("building_limits", {}).get("max_floors")
+        fill = LOT_COLORS.get(cap, (172, 190, 145))
+        if layout.get("postwar"):
+            fill = farm_colors.get(plot["type"], fill)
+        paint(plot["polygon"], fill)
+        if "croft" in plot:
+            paint(plot["croft"], (184, 209, 121))
+        if "headland" in plot:
+            paint(plot["headland"], (201, 128, 52), False)
+            for i, strip in enumerate(plot["strips"]):
+                paint(strip, (255, 219, 134) if i % 2 else (239, 180, 66), False)
 
     inks = {"footpath": (247, 192, 63), "waterfront_path": (247, 192, 63), "side_street": (224, 203, 166),
             "local_link": (224, 203, 166), "collector_street": (207, 128, 85),
@@ -993,9 +1005,10 @@ def street_pixels(terrain, layout):
     for kind, color in inks.items():
         for street in layout["roads"]:
             if street["type"] == kind:
+                ink = (131, 57, 85) if street.get("purpose") == "pasture" else color
                 for point in street["centerline"]:
                     for x, z in footprint(point, street["width"]):
-                        pixels[z][x] = color
+                        pixels[z][x] = ink
 
     return pixels
 
@@ -1016,7 +1029,7 @@ def main():
     parser.add_argument("--postwar", action="store_true",
                         help="Place a farming village and a citadel with one guarded grain road.")
     parser.add_argument("--site-map", type=Path, metavar="SITES.html",
-                        help="Explore postwar plots, roads and five terrain suitability maps offline.")
+                        help="Explore postwar plots, roads and terrain suitability maps offline.")
     parser.add_argument("--bridge", action="store_true", help="Plan a bridge if a suitable crossing exists.")
     parser.add_argument("--route", nargs=4, type=int, metavar=("X1", "Z1", "X2", "Z2"),
                         help="Survey a three-wide road between two local points and show it on the stage map.")

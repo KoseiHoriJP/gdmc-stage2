@@ -6,10 +6,15 @@ import unittest
 from unittest.mock import patch
 
 import gdmc_lab
-from gdmc_postwar import LAYERS, sightline
+from gdmc_postwar import FARM_PLOTS, LAYERS, frontage, open_field, score_land, sightline, split_front
 from gdmc_regions import area, walk_distances
-from gdmc_routing import distance
-from gdmc_stage2 import demo_terrain, footprint, plan_layout, random_terrain
+from gdmc_routing import DIRECTIONS, distance, neighbors
+from gdmc_stage2 import demo_terrain, footprint, plan_layout, random_terrain, street_pixels
+
+
+def pad_of(polygon):
+    (x, z), _, (end, bottom), _ = polygon
+    return area(x, z, end-x, bottom-z)
 
 
 def terrain_with_bank(width=120, depth=72):
@@ -89,7 +94,7 @@ class PostwarTests(unittest.TestCase):
                 self.assertLessEqual(plot["building_limits"]["max_floors"], 1)
             elif plot["zone"] == "citadel":
                 self.assertIn(access, citadel)
-                self.assertNotIn(plot["type"], ("wheat_field", "pen"))
+                self.assertNotIn(plot["type"], FARM_PLOTS)
         return roles
 
     def test_automatic_sites_and_single_pass(self):
@@ -105,11 +110,88 @@ class PostwarTests(unittest.TestCase):
         self.assertTrue(sightline(roles["watchtower"]["entrance"], self.layout["postwar"]["checkpoint"][1],
                                   lambda p: hmap[p[1]][p[0]], walkable))
 
+    def test_frontages_in_all_four_directions(self):
+        for direction in DIRECTIONS:
+            door, polygon, pad = frontage((20, 20), direction, 3, (5, 8))
+            front, garden = map(pad_of, split_front(polygon, direction, 5))
+            self.assertIn(door, front)
+            self.assertEqual((len(front), len(garden)), (25, 15))
+            self.assertEqual(front | garden, pad)
+            for size in ((12, 17), (10, 14), (8, 10)):
+                door, polygon, pad = frontage((20, 20), direction, 3, size)
+                headland, strips = open_field(polygon, direction)
+                turning = pad_of(headland)
+                self.assertIn(door, turning)
+                self.assertEqual(len(turning), 2 * size[0])
+                covered = turning.copy()
+                for strip in strips:
+                    crop = pad_of(strip)
+                    self.assertTrue(crop.isdisjoint(covered))
+                    self.assertTrue(any(q in turning for p in crop for q in neighbors(p)))
+                    covered.update(crop)
+                self.assertEqual(covered, pad)
+
+    def test_land_use_changes_with_height_and_biome(self):
+        land = area(1, 0, 20, 1)
+        relief = dict.fromkeys(land, 0)
+        def height(p):
+            return 63 if p[0] == 0 else 64 if p[0] <= 6 else 66
+        def biome(p):
+            return {0: "river", 10: "forest", 11: "desert"}.get(p[0], "plains")
+        scores, _, _ = score_land(land, land, {(0, 0)}, height, biome, relief)
+        self.assertIn((5, 0), scores["meadow"])
+        for layer in ("farmland", "housing", "pasture"):
+            self.assertNotIn((5, 0), scores[layer])
+            self.assertIn((9, 0), scores[layer])
+        for layer in ("farmland", "pasture", "meadow"):
+            self.assertNotIn((10, 0), scores[layer])
+            self.assertNotIn((11, 0), scores[layer])
+        self.assertNotIn((9, 0), scores["meadow"])
+
+    def test_village_fields_crofts_and_stock_access(self):
+        plots, roads = self.layout["plots"], self.layout["roads"]
+        roles = {p["type"]: p for p in plots}
+        self.assertTrue(FARM_PLOTS <= roles.keys())
+        self.assertLessEqual(roles["meadow"]["height_above_water"][1], 1)
+        field = roles["wheat_field"]
+        self.assertGreater(field["height_above_water"][0], 1)
+        self.assertIn(field["entrance"], pad_of(field["headland"]))
+        self.assertGreater(len(field["strips"]), 1)
+        for role in FARM_PLOTS:
+            p = roles[role]
+            self.assertEqual(p["zone"], "village")
+            self.assertEqual(p["building_limits"]["max_floors"], 0)
+            values = [self.scores[p["suitability_layer"]][q] for q in pad_of(p["polygon"])]
+            self.assertGreaterEqual(min(values), 30)
+            self.assertEqual(p["suitability"], round(sum(values)/len(values)))
+        for house in (p for p in plots if p["type"] == "house" and p["zone"] == "village"):
+            front, garden = pad_of(house["house_site"]), pad_of(house["croft"])
+            self.assertIn(house["entrance"], front)
+            self.assertFalse(front & garden)
+            self.assertEqual(front | garden, pad_of(house["polygon"]))
+            self.assertGreater(house["height_above_water"][0], 1)
+        pasture, pen = roles["pasture"], roles["pen"]
+        self.assertEqual(pasture["pen_id"], pen["id"])
+        drove = next(r for r in roads if r["purpose"] == "pasture")
+        self.assertEqual(drove["width"], 1)
+        self.assertEqual(drove["centerline"][0], pen["road_access"])
+        self.assertEqual(drove["centerline"][-1], pasture["road_access"])
+        main = {q for p in roads[0]["centerline"] for q in footprint(p, 3)}
+        for road in roads:
+            if road["purpose"] in ("pen", "pasture"):
+                stock = {q for p in road["centerline"] for q in footprint(p, road["width"])}
+                self.assertFalse(stock & (main | pad_of(field["polygon"])))
+        pixels = street_pixels(self.terrain, self.layout)
+        colors = {pixels[z][x] for x, z in pad_of(field["polygon"])}
+        self.assertEqual(len(colors), 3)
+
     def test_lake_island_uses_freshwater(self):
         terrain = random_terrain(42)
         layout = plan_layout(**terrain, postwar=True)
         roles = self.check_network(terrain, layout)
         (x, z), _, (end, bottom), _ = roles["landing"]["polygon"]
+        self.assertNotIn("meadow", roles)
+        self.assertIn("meadow", layout["postwar"]["omitted"])
         biomes = terrain["biome_map"]
         self.assertTrue(any(biomes[j][i] == "lake" for i,j in area(x-1, z-1, end-x+2, bottom-z+2)))
 

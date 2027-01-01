@@ -228,7 +228,7 @@ def write_stage_maps(path, terrain, layout, streets):
     label(28, lower + 133, "Street map", 15, 700)
     street_key = "Cream main roads · orange collectors · tan local streets · yellow footpaths · purple bridge decks"
     if postwar:
-        street_key = "Cream grain road · orange cart lanes · tan local streets · yellow footpaths"
+        street_key = "Cream grain road · orange cart lanes · tan local streets · yellow footpaths · plum livestock path"
     if layout["destinations"].get("coastal_landing"):
         street_key += " · dark blue dot at the coastal landing"
     label(152, lower + 133, street_key, 15)
@@ -237,6 +237,8 @@ def write_stage_maps(path, terrain, layout, streets):
         x = 152 + index * 205
         svg.append(f'<rect x="{x}" y="{lower+146}" width="16" height="13" fill="rgb{color}"/>')
         label(x+23, lower+158, f"{floors} floor{'s' if floors != 1 else ''} maximum", 15)
+    if postwar:
+        label(785, lower + 158, "Gold wheat strips · lime gardens · teal hay · dark green pasture", 15)
     for row, (title, profile, color, detail, note, start_label, end_label) in enumerate(profiles):
         offset = lower + 109 * row
         label(28, offset+204, title, 20, 700)
